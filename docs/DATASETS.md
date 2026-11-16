@@ -15,10 +15,11 @@ Further dataset acquisition is paused. Replace lower-quality data with higher-qu
 free space before downloading replacements and preserve evaluation sets. This is an operational policy,
 not a limit enforced by the downloader.
 
-> [!IMPORTANT]
-> `train.py` still trains on LibriSpeech `train-clean-100` only. The other corpora are on disk, but no data loader
-> for them exists yet. Numbers marked "~" are approximate, and corpus releases differ, so check the paper or the
-> dataset card before quoting a number.
+> [!NOTE]
+> For the exact corpora, hours, and utterance counts currently used in training (the 3,169 h English `Stage C` mix and
+> the 722 h Vietnamese + 20% English replay mix) compared against on-disk and full upstream sizes, see
+> [`TRAINING_DATASETS.md`](TRAINING_DATASETS.md). Numbers marked "~" below are approximate, and corpus releases
+> differ, so check the paper or the dataset card before quoting a number.
 
 > Vietnamese corpora, eval sets and the tokenizer question are surveyed separately in
 > [`DATASETS_VI.md`](DATASETS_VI.md).

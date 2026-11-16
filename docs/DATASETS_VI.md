@@ -7,7 +7,8 @@ below document setup and should not be rerun as the next step under the current 
 
 This survey asks whether we can fine-tune the log-mel → projector → LLM model to understand Vietnamese, and which data
 we would use. **Pipeline support (`--lang vi`, `audiollm/vietnamese.py`, `download_corpora.py --vi_stage1`,
-`unpack_parquet_asr_corpora.py`, `benchmark.py --sets vi`) is wired up; see [Section 7](#7-suggested-plan) for commands.**
+`unpack_parquet_asr_corpora.py`, `benchmark.py --sets vi`) is wired up; see [Section 7](#7-suggested-plan) for commands
+and [`TRAINING_DATASETS.md`](TRAINING_DATASETS.md) for the exact later `vi_full_en20` / `zac8` used-vs-total training tables.**
 It uses the same label tiers (S/A/B/C) as [`DATASETS.md`](DATASETS.md#1-how-the-label-quality-tiers-are-defined).
 
 **How it was checked:** "Verified" means we hit the HF API, downloaded files or ran code on 2026-10-29. "Card" means we

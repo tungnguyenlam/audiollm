@@ -345,3 +345,35 @@ and the table are in `docs/literature_review.md` ("Novelty search 2026-11-04").
 - Consequence: adjacent similarity rises with depth (11-04 probe) but merge tolerance does not. Training-free evidence does
   not support "merge at the end of the implicit encoder"; placement becomes an ablation, not the headline.
 - Still missing: the silence-aware fixed-rate control (11-04) and any *trained* fixed-rate model at a lower rate.
+
+## 2026-11-15 - COMP5020 final proposal revised; baseline and scope decisions
+- Source: `report/Final_Project_Proposal_LaTeX/main.tex` (4 pages incl. references); PDF `report/Final_Project_Proposal.pdf`,
+  source zip `report/Final_Project_Proposal_LaTeX_v2.zip`. `report/` is untracked.
+- Baseline decision: Mel-LLM is the design source only. Its backbone, data and compute are out of reach, so its scores are
+  not a comparison target. All baselines are trained in our setup, starting from Stage C.
+- Plan: one shared continuation recipe (same checkpoint, steps, schedule, sample order, seed) for the arms no-merge, fixed-ratio
+  uniform pooling, `uniform_matched`, silence-aware and affinity at R=0.75/0.50 (0.40 stress test), all at k=0.
+  Plus one stride-16 (6.25 Hz) projector trained through the full schedule as a natively trained fixed-rate check.
+- Hypotheses changed: merge depth dropped as a headline (Stage C sweep: k=0 best at every E) and kept as one optional
+  ablation. New H3: after adaptation, adaptive merging matches or beats a same-recipe fixed-rate model.
+- Scope cut: DTW warm start and spectral-change rule removed; CIF stays a conditional extension. CREMA-D logistic-regression
+  probe kept as the link to course material. Whisper large-v3 off-the-shelf is an external reference only.
+- Not decided: continuation step count (15-20k vs a full 55.7k epoch); an encoder-based twin (Whisper encoder + same LLM) is a
+  stretch arm; a training-free en-vs-vi sweep on the bilingual checkpoint is an optional side experiment.
+- Open: proposal reports 3,179.4 h / 1,783,428 utts (the catalog Stage C's 55,732 steps were sized from); current manifests
+  give 3,169.36 h / 1,741,670. Cause not traced.
+
+## 2026-11-16 - Repo moved to /home/shared/audiollm for student group (user zalo)
+- Moved repo to `/home/shared/audiollm` (same btrfs subvol, instant); `~/Programming/audiollm` is now a symlink to it. Home stays 700.
+- Group `zalo` has full rw via ACL (`g:zalo:rwX` + default ACLs on all dirs); `git config core.sharedRepository group`.
+- venv base Python copied to `/home/shared/python/cpython-3.12.14-linux-x86_64-gnu`; `.venv/bin/python` + `pyvenv.cfg` repointed.
+- 16 absolute symlinks in data/ and results/ rewritten as relative.
+- Still home-only (zalo can't read): ZAC manifests (`~/Programming/learner-lazo-ai`, ZAC parked), `tools/*zac*` defaults (`~/ZaloAI`), HF cache (`~/.cache/huggingface`).
+- zalo needs: `git config --global --add safe.directory /home/shared/audiollm`.
+
+## 2026-11-16 - Per-person worktrees for the student group
+- Added `scripts/new_worktree.sh <name> [base]`: makes `/home/shared/audiollm-<name>` on branch `<name>/dev`
+  (default base origin/master), symlinks the shared `data/` and `.venv`, own `runs/`/`results/`, zalo rw ACLs.
+- `.git/info/exclude` gains `/data` and `/.venv` (the `.gitignore` `data/`/`.venv/` patterns don't match symlinks).
+- Smoke-tested and removed: `audiollm` imports from the worktree, not the main checkout.
+- Known: master's `explore_pipeline.ipynb` isn't stripped, so the clean filter shows it modified in fresh checkouts.
