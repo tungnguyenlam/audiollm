@@ -1,0 +1,16 @@
+% Khối 2 (Quý) -- Efficiency (RQ3). Numbers come ONLY from results/efficiency/<tag>/summary.{json,md}
+% produced by scripts/bench_efficiency.py; fill the table from summary.md, never by hand-editing values.
+\subsection{Measured efficiency on long audio}
+Short utterances (5--10\,s) are dominated by autoregressive decoding, so the benefit of a shorter prefill barely shows.
+We therefore benchmark on 60--120\,s clips made by concatenating consecutive LibriSpeech test-clean utterances of the same
+speaker, on the RX~9060~XT (ROCm, bf16, batch size 1, no padding), with warm-up and 10 repeats (median $\pm$ IQR). For
+each arm we report (a) the merge overhead (token energy plus compressor; for info-IF this includes the Mel predictor),
+(b) prefill latency (projector + compression + one LLM forward over [BOS][audio][prompt]), (c) peak VRAM and the size of
+the LFM2 hybrid cache (attention K/V plus short-convolution states), and (d) end-to-end real-time factor with greedy
+decoding.
+
+% \input{../../results/efficiency/<tag>/table.tex}   % TODO(Quý): fill after the converged baseline is readable
+\paragraph{Caveat found in the smoke test.} The GRU predictor runs sequentially over every Mel frame (100\,Hz). In a
+smoke test on a GPU shared with other jobs, it cost about 1.4\,s per 110\,s clip, which cancels the prefill saving of
+$R=0.5$. We will report this overhead separately and also measure a causal Conv1D predictor variant on an idle GPU; the
+workplan allows either architecture.

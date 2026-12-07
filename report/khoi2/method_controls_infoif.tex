@@ -1,0 +1,60 @@
+% Khối 2 (Quý) -- Method: confound controls and info-IF. Drop into the Method section of the report.
+% Notation: N_i = 12.5 Hz projector tokens of utterance i, h_t in R^D, R = retention, M_i = max(1, floor(R N_i)).
+\subsection{Confound controls}
+All arms receive the same exact per-utterance budget $M_i=\max(1,\lfloor R\,N_i\rfloor)$ (computed in float64 so it
+matches Python's \texttt{int(R*N)}) and pool each contiguous group by its mean, so differences between arms come only
+from \emph{where} the group boundaries fall. Boundary selection runs without gradient. Gradients flow to the projector and
+LoRA through the segment means (\texttt{scatter\_add}). Padded positions are masked before any score is computed. Every
+operation is batched (no per-utterance Python loops), and a unit test checks that each utterance gives the same output
+alone (batch size 1) and inside a padded batch of 8 (tolerance $10^{-4}$).
+
+\paragraph{Random-adjacent.} Among the $N_i-1$ boundaries between adjacent tokens, we remove the $K_i=N_i-M_i$ with the
+highest pseudo-random score $u_{i,t}=\mathrm{hash}_{32}(\mathrm{seed}_i\oplus t\phi)$, where
+$\mathrm{seed}_i=\mathrm{blake2b}(\text{seed},\text{utt\_id})$. The grouping is therefore fixed per utterance (identical
+in every epoch and on every device) and independent of content. This control separates the effect of \emph{unequal group
+lengths} (a possible regulariser) from the effect of \emph{placing boundaries well}.
+
+\paragraph{Silence-first.} Token energy $e_{i,t}$ is the mean of the MVN-normalised log-Mel over the valid frames of
+token $t$ and all 80 bins. The threshold $\theta_{\text{sil}}=-0.953$ is the 20th percentile of $e$ over the 512-utterance
+calibration split, which is disjoint from train, dev and test. \emph{Step 1}: among boundaries whose two neighbours are
+both below $\theta_{\text{sil}}$, remove the $\min(K_i,\#\text{candidates})$ with the lowest pair energy
+$e_{t-1}+e_t$, leaving $G_i\ge M_i$ groups. \emph{Step 2}: if $G_i>M_i$, map the remaining groups $u\in[0,G_i)$
+uniformly onto outputs $\lfloor uM_i/G_i\rfloor$. This is uniform-mean over the \emph{remaining groups}, with each silence
+run counted as one unit, and every output slot is non-empty because $M_i\le G_i$. Silence-first is the null hypothesis for
+every adaptive arm: any gain of affinity, info-IF or CIF \emph{beyond} silence-first is evidence of content-aware
+allocation and not just silence removal.
+
+\subsection{info-IF: information-rate integrate-and-fire}
+\paragraph{Surprisal.} A small causal predictor $p_\psi$ (2-layer GRU, hidden 384, 1.49\,M parameters) is trained
+without transcripts on 120\,h of training-split audio to model the next MVN log-Mel frame as a diagonal Gaussian. Its
+variance is learned, so it can widen $\sigma^2$ on unpredictable background noise and avoid assigning spurious
+surprisal there:
+\begin{equation}
+  s_{\text{frame}}(u)=-\log p_\psi(x_u\mid x_{<u})=\tfrac12\sum_{d=1}^{80}\Big[\log(2\pi\sigma_{u,d}^2)+\frac{(x_{u,d}-\mu_{u,d})^2}{\sigma_{u,d}^2}\Big].
+\end{equation}
+Token surprisal $s_t$ is the mean of $s_{\text{frame}}$ over the token's valid frames. We pick the checkpoint by NLL on
+the calibration split, and the predictor stays frozen during ASR training (it adds no parameters to the LLM path).
+
+\paragraph{Floor and exact mass.} $\tilde s_t=\max(s_t-s_{\text{floor}},\varepsilon)$, where $s_{\text{floor}}$ is the
+17.5th percentile of $s_t$ over calibration tokens with $e_t<\theta_{\text{sil}}$, so near-silent tokens receive almost
+no mass. The workplan formula $\alpha_t=M_i\tilde s_t/\sum_j\tilde s_j$ can give $\alpha_t>1$; a single input token
+would then fire several identical outputs and waste budget. We therefore use \emph{water-filling}:
+\begin{equation}
+  \alpha_t=\min(1,\,c_i\,\tilde s_t),\qquad \textstyle\sum_{t<N_i}\alpha_t=M_i,
+\end{equation}
+where $c_i$ is found in closed form. Sort $\tilde s$ in descending order to get $v$, and let $k^\star$ be the first
+$k<M_i$ with $(M_i-k)v_k\le\sum_{j\ge k}v_j$. Then $c_i=(M_i-k^\star)/\sum_{j\ge k^\star}v_j$. When no token exceeds 1
+this is identical to the workplan formula. Each input token then contributes to at most two outputs. The fraction of
+capped tokens is logged as \texttt{capped\_frac}.
+
+\paragraph{Integrate-and-fire.} With cumulative mass $C_t=\sum_{u\le t}\alpha_u$, token $t$ gives output $m$ the weight
+$w_{t,m}=\big[\min(C_t,m+1)-\max(C_{t-1},m)\big]_+$, and $z_m=\sum_t w_{t,m}h_t/\sum_t w_{t,m}$. This is the CIF
+mechanism with the boundary weights given by unsupervised surprisal instead of being learned. Exactly $M_i$ tokens are
+emitted, and the residual of a token that crosses an integer boundary carries over to the next output.
+
+\paragraph{Why info-IF generalises affinity.} Affinity merging scores a boundary by $\cos(h_t,h_{t+1})$ or
+$-\lVert h_t-h_{t-1}\rVert$. That is equivalent to a naive predictor $\hat h_t=h_{t-1}$ that treats every spectral
+change as information, including predictable formant glides, and treats long steady vowels like silence. info-IF spends
+budget only where a learned predictor is actually surprised (onsets, bursts, word boundaries). The idea is
+entropy-based variable frame rate analysis \citep{you2004entropy} transplanted into an encoder-free LLM with an exact
+per-utterance budget.

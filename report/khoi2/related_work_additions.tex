@@ -1,0 +1,9 @@
+% Khối 2 (Quý) -- Related Work additions (append to the token-compression paragraph).
+\paragraph{Variable-rate and budgeted audio tokens.} Allocating representation capacity by local information content
+goes back to entropy-based variable frame rate (VFR) analysis for ASR \citep{you2004entropy}, which keeps more frames
+where the spectrum changes unpredictably. Recent codec work treats audio tokens as a budgeted resource:
+UniAdapt \citep{zhao2026uniadapt} learns the marginal utility of RVQ refinement levels on a frozen codec and allocates
+them under exact bit budgets. It targets reconstruction and generation, not a continuous Mel$\to$LLM input. Token
+merging also helps after fine-tuning: \citet{holyoak2026tokenmerging} report that merging in Whisper cuts compute with
+little loss in multilingual WER, including after DoRA adaptation. Our info-IF arm brings the VFR principle and an exact
+per-utterance budget to the \emph{encoder-free} setting, where the first LLM layers must act as the acoustic encoder.
