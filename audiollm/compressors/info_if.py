@@ -202,8 +202,8 @@ class InfoIFCompressor(BaseCompressor):
 
             s_tilde = torch.clamp(s_t - self.s_floor, min=self.eps)
             s_tilde = mask_padding(s_tilde, lengths_long)
-            alpha = out_lengths.to(torch.float32).unsqueeze(1) * s_tilde / s_tilde.sum(dim=1, keepdim=True).clamp(min=1e-8)
-            alpha = mask_padding(alpha, lengths_long)
+            alpha = water_fill_alpha(s_tilde, lengths_long, out_lengths)
+            n_capped = int((alpha >= 1.0 - 1e-6).sum().item())  # padding has alpha = 0
 
         z, out_lengths, group_spans = integrate_and_fire(h, alpha, lengths_long, out_lengths)
         valid_tokens = max(1, int(lengths_long.sum().item()))
@@ -213,5 +213,41 @@ class InfoIFCompressor(BaseCompressor):
             out_lengths=out_lengths,
             group_spans=group_spans,
             aux_loss=h.new_zeros((), dtype=torch.float32),
-            stats=compute_stats(lengths_long, out_lengths, group_spans, t0, {"mean_surprisal": mean_surprisal}),
+            stats=compute_stats(
+                lengths_long, out_lengths, group_spans, t0,
+                {"mean_surprisal": mean_surprisal, "capped_frac": n_capped / valid_tokens},
+            ),
         )
+
+
+def water_fill_alpha(s_tilde: torch.Tensor, lengths: torch.Tensor, out_lengths: torch.Tensor) -> torch.Tensor:
+    """
+    Exact-mass IF weights with a per-token cap: alpha_t = min(1, c_i * s~_t), sum_t alpha_t = M_i exactly.
+
+    The workplan formula alpha_t = M_i * s~_t / sum_j s~_j can give alpha_t > 1, in which case one input token
+    fires several identical output tokens and wastes budget. Water-filling picks the unique c_i such that the
+    capped weights still sum to M_i: sort s~ descending into v, and let k* be the first k < M_i with
+    (M_i - k) * v_k <= sum_{j >= k} v_j (it always holds at k = M_i - 1). The k* largest tokens get alpha = 1 and the
+    rest get c_i * s~ with c_i = (M_i - k*) / sum_{j >= k*} v_j. Every input token then feeds at most 2 outputs.
+
+    Vectorised and batch-invariant: padding has s~ = 0 and sorts last (stable), so it never changes v_k or the
+    suffix sums of valid tokens. Computed in float64 so the k* decision is robust to summation order.
+    """
+    _, n_max = s_tilde.shape
+    device = s_tilde.device
+    lengths_long = lengths.to(device=device, dtype=torch.long)
+    m = out_lengths.to(device=device, dtype=torch.long)
+    valid = torch.arange(n_max, device=device).unsqueeze(0) < lengths_long.unsqueeze(1)
+    zero = torch.zeros((), device=device, dtype=torch.float64)
+    s = torch.where(valid, s_tilde.double().clamp(min=0.0), zero)
+
+    v, _ = torch.sort(s, dim=1, descending=True, stable=True)                     # [B, N_max]
+    suffix = torch.flip(torch.cumsum(torch.flip(v, dims=[1]), dim=1), dims=[1])   # S_k = sum_{j >= k} v_j
+    k_idx = torch.arange(n_max, device=device).unsqueeze(0)
+    cond = ((m.unsqueeze(1) - k_idx).double() * v <= suffix * (1.0 + 1e-12)) & (k_idx < m.unsqueeze(1))
+    k_star = torch.argmax(cond.to(torch.int8), dim=1)                             # first True; exists per row
+    s_k = suffix.gather(1, k_star.unsqueeze(1)).squeeze(1).clamp(min=1e-300)
+    c = (m - k_star).double() / s_k
+    alpha = torch.minimum(torch.ones_like(s), c.unsqueeze(1) * s)
+    alpha = torch.where(m.unsqueeze(1) >= lengths_long.unsqueeze(1), torch.ones_like(alpha), alpha)
+    return torch.where(valid, alpha, zero).to(torch.float32)

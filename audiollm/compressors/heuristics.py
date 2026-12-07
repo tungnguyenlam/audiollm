@@ -2,7 +2,6 @@
 import hashlib
 import time
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 
@@ -17,6 +16,27 @@ from audiollm.compressors.base import (
     pool_contiguous_groups,
     spans_from_group_counts,
 )
+
+
+def hash32(x: torch.Tensor) -> torch.Tensor:
+    """Vectorised 32-bit integer mixer (lowbias32-style) on int64 tensors; all products stay below 2^59."""
+    m = 0xFFFFFFFF
+    x = x & m
+    x = ((x >> 16) ^ x) * 0x45D9F3B & m
+    x = ((x >> 16) ^ x) * 0x45D9F3B & m
+    return (x >> 16) ^ x
+
+
+def utterance_seeds(utt_ids, lengths: torch.Tensor, seed: int) -> torch.Tensor:
+    """One 32-bit seed per row from (seed, utt_id); falls back to the length when ids are missing.
+    The only per-row Python is hashing the id strings (unavoidable for str inputs)."""
+    n_cpu = lengths.cpu().tolist()
+    seeds = []
+    for i, n_i in enumerate(n_cpu):
+        uid = utt_ids[i] if (utt_ids is not None and i < len(utt_ids) and utt_ids[i] is not None) else f"len={n_i}"
+        digest = hashlib.blake2b(f"{int(seed)}:{uid}".encode("utf-8"), digest_size=4).digest()
+        seeds.append(int.from_bytes(digest, "little"))
+    return torch.tensor(seeds, dtype=torch.long)
 
 
 class NoMergeCompressor(BaseCompressor):
@@ -95,26 +115,17 @@ class RandomAdjacentCompressor(BaseCompressor):
 
         out_lengths = exact_budget(lengths_long, retention)
         utt_ids = (aux_features or {}).get("utt_ids")
-        n_cpu = lengths_long.cpu().tolist()
-
-        scores_np = np.full((batch_size, n_max - 1), -np.inf, dtype=np.float64)
-        for i, n_i in enumerate(n_cpu):
-            if n_i <= 1:
-                continue
-            uid = utt_ids[i] if (utt_ids is not None and i < len(utt_ids) and utt_ids[i] is not None) else f"len={n_i}"
-            digest = hashlib.blake2b(f"{self.seed}:{uid}".encode("utf-8"), digest_size=8).digest()
-            seed_int = int.from_bytes(digest, "little")
-            rng = np.random.default_rng(seed_int)
-            scores_np[i, : n_i - 1] = rng.random(n_i - 1)
-
-        scores = torch.from_numpy(scores_np).to(device=h.device)
+        row_seeds = utterance_seeds(utt_ids, lengths_long, self.seed).to(device=h.device)  # [B] int64 < 2^32
+        pos = torch.arange(n_max - 1, device=h.device, dtype=torch.long).unsqueeze(0)
+        pair_ok = pos < (lengths_long.unsqueeze(1) - 1)
+        scores = hash32(hash32(row_seeds.unsqueeze(1) ^ ((pos * 0x9E3779B1) & 0xFFFFFFFF))).to(torch.float64)
+        scores = scores.masked_fill(~pair_ok, float("-inf"))
         order = torch.argsort(scores, dim=1, descending=True, stable=True)
         rank = torch.empty_like(order)
         rank.scatter_(1, order, torch.arange(n_max - 1, device=h.device).unsqueeze(0).expand(batch_size, -1))
 
         k_merges = (lengths_long - out_lengths).clamp(min=0)
-        pair_valid = torch.arange(n_max - 1, device=h.device).unsqueeze(0) < (lengths_long.unsqueeze(1) - 1)
-        merged = (rank < k_merges.unsqueeze(1)) & pair_valid
+        merged = (rank < k_merges.unsqueeze(1)) & pair_ok
 
         starts = torch.cat([torch.ones(batch_size, 1, dtype=torch.bool, device=h.device), ~merged], dim=1)
         valid = torch.arange(n_max, device=h.device).unsqueeze(0) < lengths_long.unsqueeze(1)

@@ -440,5 +440,42 @@ class CompressorExtendedTests(unittest.TestCase):
             self.assertEqual(resolved["COMPRESS_RETENTION"], 0.5)
 
 
+class TestKhoi2Refinements(unittest.TestCase):
+    """Khối 2 (Quý): info-IF water-filling cap and vectorised random-adjacent hashing."""
+
+    def test_info_if_alpha_cap_and_two_output_fanout(self):
+        from audiollm.compressors.info_if import water_fill_alpha
+
+        g = torch.Generator().manual_seed(7)
+        lengths = torch.tensor([1, 2, 37, 120, 200], dtype=torch.long)
+        s = torch.rand((5, 200), generator=g).pow(6) * 50 + 1e-4  # heavy-tailed: uncapped alpha would exceed 1
+        for r in (0.93, 0.75, 0.5, 0.25):
+            m = exact_budget(lengths, r)
+            alpha = water_fill_alpha(s, lengths, m)
+            torch.testing.assert_close(alpha.sum(dim=1).double(), m.double(), atol=1e-3, rtol=0)
+            self.assertTrue(bool((alpha <= 1.0 + 1e-6).all()))
+            for i, n_i in enumerate(lengths.tolist()):
+                self.assertTrue(bool((alpha[i, n_i:] == 0).all()))
+
+        h, lengths, aux = _make_batch([5, 17, 64, 64, 3, 1, 2, 40], pad_garbage=True)
+        comp = _build_for_test("info_if", hidden_size=64, retention=0.5)
+        out = comp(h, lengths, retention=0.5, aux_features=aux)
+        for i, spans in enumerate(out.group_spans):
+            touches = torch.zeros(int(lengths[i]), dtype=torch.long)
+            for start, end in spans:
+                touches[start:end] += 1
+            self.assertLessEqual(int(touches.max()), 2)
+            self.assertGreaterEqual(int(touches.min()), 1)
+
+    def test_random_adjacent_hash_is_device_free_and_seeded(self):
+        h, lengths, aux = _make_batch([30, 30, 12])
+        aux_same = dict(aux, utt_ids=["a", "a", "b"])
+        out = build_compressor("random_adjacent", 64, seed=0)(h, lengths, 0.5, aux_same)
+        # same utt_id and length -> identical grouping; different seed -> different grouping
+        self.assertEqual(out.group_spans[0], out.group_spans[1])
+        out_s1 = build_compressor("random_adjacent", 64, seed=1)(h, lengths, 0.5, aux_same)
+        self.assertNotEqual(out.group_spans[0], out_s1.group_spans[0])
+
+
 if __name__ == "__main__":
     unittest.main()
