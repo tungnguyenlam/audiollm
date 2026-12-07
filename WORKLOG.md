@@ -19,3 +19,16 @@ Earlier months: `docs/worklog_archive/YYYY-MM.md`.
 - Root cause: `tmux` inherited the agent shell's ephemeral `TMPDIR=~/.t3/userdata/antigravity-tmp/.../run-*`, which gets deleted when the agent scope ends.
 - Fixes: (1) updated `AGENTS.md` to require `env TMPDIR=/tmp TMUX_TMPDIR=/tmp` on all `systemd-run` + `tmux` launches; (2) updated `train.py` to log full tracebacks to `log.txt` on failure.
 - Resumed `runs/20261207-155653_en_base_4ep_12.5hz_seed0` from checkpoint step 4000 (best dev-clean WER 75.90) in `tmux -L en_base_4ep` (`en-base-4ep-resume-tmux.scope`, verified `TMPDIR=/tmp`, `TMUX_TMPDIR=/tmp`, non-`t3code` cgroup, 96% GPU).
+
+## 2026-12-08 - Khối 2 (Quý): info-IF GPU-invariance fix, Mel predictor, s_floor calibration, Level 1 configs
+- Branch `quy/khoi2-compressors` (worktree `/home/shared/audiollm-quy`); base commit = verbatim snapshot of the uncommitted contract scaffold. Details: `report/khoi2/STATUS.md` on that branch.
+- Kept Tùng's silence_first/random_adjacent/info_if; changes: random_adjacent vectorised 32-bit hash (no per-utt RNG loop); info_if water-filling cap alpha<=1 (sum alpha = M_i exactly, <=2 outputs/token).
+- Found info_if NOT batch-invariant on the RX 9060 XT (max dz 6.5e-4, spans differ; CPU tests miss it): fp32 MIOpen GRU (|ds|~6e-5) + fp32 cumulative IF mass. Fix: fp64 predictor + own O(N) fp64 two-output IF -> 2.4e-7, spans identical. Added GPU-only invariance test. `pytest tests/`: 29 passed (all 4 mandatory).
+- Same fp32 issue in shared `integrate_and_fire` for CIF (max dz 1.5-3e-4 > 1e-4 on GPU) -> flagged for Huy.
+- Mel predictor (GRU-384x2, 1.49M, 120h train audio label-free, 2 ep, 4112 steps, ~40 min concurrent with baseline): calib NLL -0.554 -> `data/models/mel_predictor_h120_seed0/predictor.pt` (sha256 03bd2075...ebc1b).
+- Calibration (calibration_512 only): theta_sil -0.953316 (reproduced), s_floor -45.701878 (P17.5 low-energy surprisal) -> added to `data/manifests/calibration_thresholds.json` (old copy `.pre_sfloor_20261208.json`).
+- Diagnostic (calib): silence tokens = 20% of input, info_if gives them 18.4% of budget at R=0.5 (P50 floor: 17.4%) -> info_if reallocates within speech, not silence removal; corr(surprisal, energy)=0.24.
+- Cost: fp64 surprisal ~230-440 ms/train step (shared GPU), ~1.4 s per 110 s clip -> measure idle, then precompute per-utterance surprisal.
+- Generated Level 1 configs (clone of 4ep baseline, only compressor keys differ) + `scripts/launch_khoi2_level1.sh`, `run_khoi2_level0_infoif.sh`, `bench_efficiency.py`; smoke-tested. Nothing launched.
+- Blockers: (1) `runs/*/lora/adapter_model.safetensors` mode 0600 / ACL mask --- -> unreadable to zalo, blocks Level 0 + benchmark; (2) level1_template (1ep, LR 1e-4) != 4ep no-merge baseline -> epoch budget for Level 1 needs a team decision (4ep x 6 runs ~ 5 GPU-days).
+- Predictor training slowed the baseline from ~0.37 to ~0.57 s/step for ~40 min.

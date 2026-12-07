@@ -51,6 +51,11 @@ capped tokens is logged as \texttt{capped\_frac}.
 $w_{t,m}=\big[\min(C_t,m+1)-\max(C_{t-1},m)\big]_+$, and $z_m=\sum_t w_{t,m}h_t/\sum_t w_{t,m}$. This is the CIF
 mechanism with the boundary weights given by unsupervised surprisal instead of being learned. Exactly $M_i$ tokens are
 emitted, and the residual of a token that crosses an integer boundary carries over to the next output.
+Because $\alpha_t\le1$, each token touches at most outputs $\lfloor C_{t-1}\rfloor$ and $\lfloor C_{t-1}\rfloor+1$, so
+the pooling is a two-way \texttt{scatter\_add} that costs $O(N)$ instead of the $O(NM)$ overlap matrix. We compute $C_t$
+and the weights in float64, and also run the frozen predictor in float64. On the ROCm GPU, fp32 versions of either step
+made the boundaries depend on padding and batch composition (max deviation $6.5\times10^{-4}$), whereas float64 is
+invariant to $2.4\times10^{-7}$.
 
 \paragraph{Why info-IF generalises affinity.} Affinity merging scores a boundary by $\cos(h_t,h_{t+1})$ or
 $-\lVert h_t-h_{t-1}\rVert$. That is equivalent to a naive predictor $\hat h_t=h_{t-1}$ that treats every spectral
