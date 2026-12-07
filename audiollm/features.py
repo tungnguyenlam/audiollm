@@ -89,16 +89,22 @@ def mvn_cache_path():
 def compute_or_load_mvn_stats(dataset_items):
     """
     Compute global Mean-Variance Normalization (MVN) statistics over a sample of train utterances.
-    Caches the resulting mean and std vectors in mvn_cache_path(). dataset_items is only used when mvn_split() is
-    the (unweighted) TRAIN_SPLIT; otherwise the MVN split is loaded.
+    If MVN_PATH is set, loads that locked stats file directly. Otherwise caches the resulting mean and std vectors
+    in mvn_cache_path(). dataset_items is only used when mvn_split() is the (unweighted) TRAIN_SPLIT (or when
+    TRAIN_MANIFEST is set); otherwise the MVN split is loaded.
 
     Returns:
         dict: {"mean": torch.Tensor(N_MELS,), "std": torch.Tensor(N_MELS,)}
     """
+    if C.MVN_PATH:
+        mvn_path = Path(C.MVN_PATH)
+        if not mvn_path.exists():
+            raise FileNotFoundError(f"MVN_PATH not found: {mvn_path}")
+        return torch.load(mvn_path, map_location="cpu", weights_only=True)
     cache_filepath = mvn_cache_path()
     if cache_filepath.exists():
         return torch.load(cache_filepath)
-    if mvn_split() != C.TRAIN_SPLIT:
+    if not C.TRAIN_MANIFEST and mvn_split() != C.TRAIN_SPLIT:
         dataset_items = [item for item in load_split(mvn_split()) if C.MIN_TRAIN_SEC <= item["sec"] <= C.MAX_TRAIN_SEC]
 
     deterministic_rng = random.Random(C.SEED)
@@ -115,9 +121,13 @@ def compute_or_load_mvn_stats(dataset_items):
 
 
 def load_run_mvn_stats(run_dir):
-    """A run's MVN stats: runs/<id>/mvn.pt (saved since 2026-10-28, travels with the run), else the data/ cache."""
+    """A run's MVN stats: runs/<id>/mvn.pt (saved since 2026-10-28, travels with the run), else MVN_PATH or the data/ cache."""
     run_copy = Path(run_dir, "mvn.pt")
-    return torch.load(run_copy if run_copy.exists() else mvn_cache_path())
+    if run_copy.exists():
+        return torch.load(run_copy)
+    if C.MVN_PATH:
+        return torch.load(C.MVN_PATH, map_location="cpu", weights_only=True)
+    return torch.load(mvn_cache_path())
 
 
 class LogMelFeaturizer:

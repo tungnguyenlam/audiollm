@@ -20,14 +20,21 @@ from audiollm.model import SpeechLLM
 from audiollm.utils import compute_context, format_duration, make_progress_bar
 
 
-def build_optimizer(lora_params, proj_params, log_and_print, embed_params=()):
-    # Two param groups so the projector can get its own lr (PROJ_LR_MULT) and LoRA can start late (PROJ_ONLY_STEPS);
-    # a third for the embedding matrix (TRAIN_EMBEDDINGS, EMBED_LR_MULT)
-    param_groups = [{"params": lora_params}, {"params": proj_params}]
+def build_optimizer(lora_params, proj_params, log_and_print, embed_params=(), compressor_params=()):
+    # Separate param groups so projector (PROJ_LR_MULT), embeddings (EMBED_LR_MULT), and trainable compressor
+    # (COMPRESS_LR_MULT) can each use their own LR multiplier while LoRA can start late (PROJ_ONLY_STEPS).
+    param_groups = [
+        {"params": lora_params, "name": "lora"},
+        {"params": proj_params, "name": "proj"},
+    ]
     if embed_params:
         if C.OPTIMIZER != "adamw":
             raise ValueError("TRAIN_EMBEDDINGS needs OPTIMIZER='adamw'")
-        param_groups.append({"params": list(embed_params)})
+        param_groups.append({"params": list(embed_params), "name": "embed"})
+    if compressor_params:
+        if C.OPTIMIZER != "adamw":
+            raise ValueError("Trainable COMPRESSOR needs OPTIMIZER='adamw'")
+        param_groups.append({"params": list(compressor_params), "name": "compressor"})
     if C.OPTIMIZER == "adamw":
         return torch.optim.AdamW(param_groups, lr=C.LR, weight_decay=C.WEIGHT_DECAY, betas=(0.9, 0.999))
     if C.OPTIMIZER == "muon":
@@ -55,10 +62,19 @@ def build_lr_scheduler(optimizer, total_optimizer_steps):
             return 0.0
         return min(1.0, (step_idx - C.PROJ_ONLY_STEPS + 1) / max(1, C.WARMUP_STEPS)) * compute_lr_multiplier(step_idx)
 
-    lambdas = [compute_lora_lr_multiplier if C.PROJ_ONLY_STEPS else compute_lr_multiplier,
-               lambda step_idx: C.PROJ_LR_MULT * compute_lr_multiplier(step_idx)]
-    if len(optimizer.param_groups) == 3:
-        lambdas.append(lambda step_idx: C.EMBED_LR_MULT * compute_lr_multiplier(step_idx))
+    lambdas = []
+    for idx, group in enumerate(optimizer.param_groups):
+        name = group.get("name")
+        if name == "lora" or (name is None and idx == 0):
+            lambdas.append(compute_lora_lr_multiplier if C.PROJ_ONLY_STEPS else compute_lr_multiplier)
+        elif name == "proj" or (name is None and idx == 1):
+            lambdas.append(lambda step_idx: C.PROJ_LR_MULT * compute_lr_multiplier(step_idx))
+        elif name == "embed" or (name is None and idx == 2):
+            lambdas.append(lambda step_idx: C.EMBED_LR_MULT * compute_lr_multiplier(step_idx))
+        elif name == "compressor":
+            lambdas.append(lambda step_idx: C.COMPRESS_LR_MULT * compute_lr_multiplier(step_idx))
+        else:
+            lambdas.append(compute_lr_multiplier)
     return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lambdas)
 
 
@@ -87,8 +103,13 @@ def estimate_sequence_lengths(train_items, model, frame_rate):
     texts = [" " + item["text"] for item in train_items]
     text_lengths = [len(ids) for ids in model.tokenizer(texts, add_special_tokens=False).input_ids]
     prefix = int(model.tokenizer.bos_token_id is not None) + len(model.prompt_token_ids)
-    return [prefix + model.projector.num_tokens(int(item["sec"] * frame_rate) + 1) + n_text + 1
-            for item, n_text in zip(train_items, text_lengths)]
+    lengths = []
+    for item, n_text in zip(train_items, text_lengths):
+        n_audio = model.projector.num_tokens(int(item["sec"] * frame_rate) + 1)
+        if C.COMPRESSOR != "none" and C.COMPRESS_RETENTION < 1.0:
+            n_audio = max(1, int(C.COMPRESS_RETENTION * n_audio))
+        lengths.append(prefix + n_audio + n_text + 1)
+    return lengths
 
 
 def rng_state():
@@ -120,6 +141,29 @@ def save_checkpoint(checkpoint_dir, model, optimizer, lr_scheduler, loop_state):
         checkpoint_dir.rename(old_dir)
     tmp_dir.rename(checkpoint_dir)
     shutil.rmtree(old_dir, ignore_errors=True)
+
+
+def save_epoch_checkpoint(run_dir, epoch_num, model, summary):
+    """
+    Save a standalone per-epoch checkpoint (LoRA + projector/compressor weights via model.save, mvn.pt, config.json,
+    and lightweight summary.json — never the frozen backbone) to runs/<id>/epoch_<epoch_num>/ atomically.
+    """
+    epoch_dir = Path(run_dir) / f"epoch_{epoch_num}"
+    tmp_dir = epoch_dir.with_name(f"epoch_{epoch_num}.tmp")
+    old_dir = epoch_dir.with_name(f"epoch_{epoch_num}.old")
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+    tmp_dir.mkdir(parents=True)
+    model.save(tmp_dir)
+    for filename in ("mvn.pt", "config.json"):
+        src = Path(run_dir) / filename
+        if src.exists():
+            shutil.copy2(src, tmp_dir / filename)
+    (tmp_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    if epoch_dir.exists():
+        epoch_dir.rename(old_dir)
+    tmp_dir.rename(epoch_dir)
+    shutil.rmtree(old_dir, ignore_errors=True)
+    return epoch_dir
 
 
 def drop_metrics_after(run_dir, step):
@@ -191,16 +235,26 @@ def train(args, run_dir, tracker, log_and_print, hub=None):
     trainable_lora_params = model.lora_parameters()
     trainable_proj_params = [p for p in model.projector.parameters() if p.requires_grad]
     trainable_embed_params = model.embedding_parameters()
+    trainable_comp_params = model.compressor_parameters()
     summary_text, param_counts = model.summary()
     for line in summary_text.splitlines():
         log_and_print(line)
     (run_dir / "model_summary.txt").write_text(summary_text + "\n")
     tracker.update(**param_counts)
 
-    optimizer = build_optimizer(trainable_lora_params, trainable_proj_params, log_and_print, trainable_embed_params)
+    optimizer = build_optimizer(
+        trainable_lora_params,
+        trainable_proj_params,
+        log_and_print,
+        trainable_embed_params,
+        trainable_comp_params,
+    )
     if trainable_embed_params:
         log_and_print(f"training the embedding matrix too ({trainable_embed_params[0].numel() / 1e6:.1f}M, fp32, "
                       f"lr x{C.EMBED_LR_MULT})")
+    if trainable_comp_params:
+        n_comp = sum(p.numel() for p in trainable_comp_params)
+        log_and_print(f"training compressor ({C.COMPRESSOR}, {n_comp / 1e6:.3f}M params, lr x{C.COMPRESS_LR_MULT})")
 
     # Steps: fixed batches give ceil(utts / BATCH_SIZE) per epoch; token batches are counted on epoch 0's sampler
     sequence_lengths = estimate_sequence_lengths(train_items, model, featurizer.frame_rate) if C.BATCH_TOKENS else None
@@ -312,7 +366,9 @@ def train(args, run_dir, tracker, log_and_print, hub=None):
             proj_grad_norm = torch.nn.utils.clip_grad_norm_(trainable_proj_params, C.GRAD_CLIP).item()
             if trainable_embed_params:
                 torch.nn.utils.clip_grad_norm_(trainable_embed_params, C.GRAD_CLIP)
-            grad_norm = math.hypot(lora_grad_norm, proj_grad_norm)
+            comp_grad_norm = (torch.nn.utils.clip_grad_norm_(trainable_comp_params, C.GRAD_CLIP).item()
+                              if trainable_comp_params else 0.0)
+            grad_norm = math.hypot(lora_grad_norm, proj_grad_norm, comp_grad_norm)
             optimizer.step()
             lr_scheduler.step()
             optimizer.zero_grad(set_to_none=True)
@@ -440,6 +496,27 @@ def train(args, run_dir, tracker, log_and_print, hub=None):
                 break
 
             data_wait_start = time.time()
+
+        epoch_completed = (
+            epoch_batches_done >= len(epoch_sampler)
+            or (not args.max_steps and not C.TRAIN_STEPS and epoch == C.EPOCHS - 1 and optimizer_step >= total_optimizer_steps)
+        )
+        if C.SAVE_EPOCH_CHECKPOINTS and epoch_completed:
+            epoch_num = epoch + 1
+            epoch_summary = {
+                "epoch": epoch_num,
+                "step": optimizer_step,
+                "total_steps": total_optimizer_steps,
+                "best_val_wer": round(best_val_wer * 100, 2) if best_val_step is not None else None,
+                "best_val_step": best_val_step,
+                "val_wer": tracker.summary.get("val_wer"),
+                "val_wers": tracker.summary.get("val_wers"),
+                "train_loss": tracker.summary.get("train_loss"),
+                "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            epoch_dir = save_epoch_checkpoint(run_dir, epoch_num, model, epoch_summary)
+            tracker.update(last_epoch_checkpoint=epoch_num)
+            log_and_print(f"epoch checkpoint: epoch {epoch_num} step {optimizer_step} -> {epoch_dir}")
 
         if optimizer_step >= total_optimizer_steps:
             break

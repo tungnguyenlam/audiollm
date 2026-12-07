@@ -42,6 +42,7 @@ import shlex
 import socket
 import sys
 import time
+import traceback
 from pathlib import Path
 
 import torch
@@ -49,7 +50,7 @@ from tqdm import tqdm
 
 import runs as runs_lib
 from audiollm import config as C
-from audiollm.data import unweighted_split
+from audiollm.data import compute_file_sha256, unweighted_split, verify_file_sha256
 from audiollm.evaluate import run_test_evaluation
 from audiollm.features import LogMelFeaturizer, load_run_mvn_stats
 from audiollm.hub import HubSync
@@ -78,6 +79,18 @@ def main():
         )
         return
 
+    # Verify locked manifest SHA-256 up front before creating a run directory
+    manifest_sha256 = None
+    if C.TRAIN_MANIFEST:
+        manifest_path = Path(C.TRAIN_MANIFEST)
+        if not manifest_path.exists():
+            raise FileNotFoundError(f"TRAIN_MANIFEST not found: {manifest_path}")
+        manifest_sha256 = (
+            verify_file_sha256(manifest_path, C.TRAIN_MANIFEST_SHA256)
+            if C.TRAIN_MANIFEST_SHA256
+            else compute_file_sha256(manifest_path)
+        )
+
     # Set up the run directory (fresh, or the --resume one): config + git state are written before anything can fail
     git_info = get_git_info()
     started_at = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -89,6 +102,8 @@ def main():
             args.max_steps = meta.get("max_steps")  # the step budget (and so the LR schedule) must not change
         meta.setdefault("resumes", []).append({"command": command, "at": started_at, "host": socket.gethostname(),
                                                "git_commit": git_info["commit"], "git_dirty": git_info["dirty"]})
+        if manifest_sha256 is not None:
+            meta["manifest_sha256"] = manifest_sha256
         args.notes = meta["notes"]
     else:
         run_name = C.RUN_NAME or f"{C.MODEL.split('/')[-1]}_stack{C.STACK}{override_name_suffix(config)}"
@@ -107,6 +122,8 @@ def main():
             "git_commit": git_info["commit"],
             "git_dirty": git_info["dirty"],
         }
+        if manifest_sha256 is not None:
+            meta["manifest_sha256"] = manifest_sha256
     run_id = run_dir.name
     runs_lib.update_latest_link(run_dir)
 
@@ -146,6 +163,8 @@ def main():
         tracker.update(status=status, error=repr(error), finished_at=time.strftime("%Y-%m-%d %H:%M:%S"),
                        duration_sec=round(time.time() - run_start_time))
         log_and_print(f"run {status}: {error!r}")
+        if not isinstance(error, KeyboardInterrupt):
+            log_and_print(traceback.format_exc().rstrip())
         runs_lib.refresh_run_views(run_dir, log_and_print)
         if hub:
             hub.push(f"{status} at step {tracker.summary.get('step')}", final=True)
@@ -204,7 +223,9 @@ def resolve_init_from(config):
     if mismatched:
         raise SystemExit(f"{key} {config[key]}: config differs from the init run as (init, now): "
                          f"{mismatched}; pass e.g. --config {config[key]}/config.json")
-    if not config["MVN_SPLIT"]:
+    if not config["MVN_PATH"] and init_config.get("MVN_PATH"):
+        config = dict(config, MVN_PATH=init_config["MVN_PATH"])
+    if not config["MVN_PATH"] and not config["MVN_SPLIT"]:
         config = dict(config, MVN_SPLIT=init_config.get("MVN_SPLIT") or unweighted_split(init_config["TRAIN_SPLIT"]))
     return config
 
@@ -221,10 +242,11 @@ def override_name_suffix(config):
              "MIN_TRAIN_SEC": "minsec", "TRAIN_N": "n", "VAL_FROM_TRAIN": "valtrain", "PROJECTOR": "proj",
              "PROJ_INIT": "pinit", "PROJ_LR_MULT": "plr", "PROJ_ONLY_STEPS": "ponly", "TRAIN_STEPS": "steps",
              "SPECAUG_FREQ_MASKS": "fm", "SPECAUG_FREQ_WIDTH": "fw", "SPECAUG_TIME_MASKS": "tm",
-             "SPECAUG_TIME_WIDTH": "tw", "SPECAUG_MAX_TIME_RATIO": "tr"}
+             "SPECAUG_TIME_WIDTH": "tw", "SPECAUG_MAX_TIME_RATIO": "tr",
+             "COMPRESSOR": "comp", "COMPRESS_RETENTION": "ret"}
     skip = runs_lib.IGNORED_KEYS | {"MODEL", "STACK", "EVAL_EVERY", "VAL_N", "TEST_SPLITS", "DATA", "MAX_NEW_TOKENS",
                                     "MAX_TOKENS_PER_SEC", "MAX_TOKENS_PAD", "NO_REPEAT_NGRAM_SIZE", "INIT_FROM", "INIT_PROJ_FROM", "MVN_SPLIT",
-                                    "EVAL_AUDIO_ABLATIONS"}
+                                    "MVN_PATH", "TRAIN_MANIFEST_SHA256", "SAVE_EPOCH_CHECKPOINTS", "EVAL_AUDIO_ABLATIONS"}
     parts = []
     for key, val in config.items():
         if key in skip or key not in C.DEFAULT_CONFIG or val == C.DEFAULT_CONFIG[key]:

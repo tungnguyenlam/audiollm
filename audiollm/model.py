@@ -12,8 +12,10 @@ import torch.nn.functional as F
 
 from audiollm import config as C
 from audiollm.backbone import attach_lora, describe_llm, describe_lora_placement, load_llm
+from audiollm.compressors import build_compressor, compute_token_energy
 from audiollm.merging import merge_tokens
 from audiollm.projectors import build_projector
+from audiollm.projectors.base import ProjectorOutput
 from audiollm.utils import trainable_dtype
 
 
@@ -25,11 +27,13 @@ def decode_token_budget(audio_seconds):
 
 
 class SpeechLLM(nn.Module):
-    def __init__(self, tokenizer, llm, projector):
+    def __init__(self, tokenizer, llm, projector, compressor=None):
         super().__init__()
         self.tokenizer = tokenizer
         self.llm = llm
         self.projector = projector
+        self.compressor = compressor if compressor is not None else build_compressor("none", llm.config.hidden_size)
+        self.last_compress_output = None
         self.prompt_token_ids = tokenizer(C.PROMPT, add_special_tokens=False).input_ids
         self.pad_token_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
 
@@ -45,7 +49,31 @@ class SpeechLLM(nn.Module):
         llm = attach_lora(llm, saved_run_dir, trainable)
         if saved_run_dir is not None:
             projector.load_checkpoint(torch.load(os.path.join(saved_run_dir, "proj.pt"), map_location=C.DEVICE))
-        model = cls(tokenizer, llm, projector)
+        compressor = build_compressor(
+            C.COMPRESSOR,
+            llm.config.hidden_size,
+            seed=C.SEED,
+            max_span=C.COMPRESS_MAX_SPAN,
+            theta_sil=C.COMPRESS_THETA_SIL,
+            s_floor=C.COMPRESS_S_FLOOR,
+            predictor_path=C.COMPRESS_MEL_PREDICTOR,
+            cif_hidden=C.COMPRESS_CIF_HIDDEN,
+            init_retention=C.COMPRESS_RETENTION if C.COMPRESS_RETENTION < 1.0 else 0.5,
+            lambda_qty=C.COMPRESS_CIF_LAMBDA,
+            scale_to_budget=C.COMPRESS_CIF_SCALE,
+            stack=C.STACK,
+            mel_dim=C.N_MELS,
+        )
+        has_trainable_comp = any(p.requires_grad for p in compressor.parameters())
+        if has_trainable_comp:
+            compressor = compressor.to(C.DEVICE, trainable_dtype())
+        else:
+            compressor = compressor.to(C.DEVICE)
+        if saved_run_dir is not None and C.COMPRESSOR != "none" and has_trainable_comp:
+            comp_path = os.path.join(saved_run_dir, "compressor.pt")
+            if os.path.exists(comp_path):
+                compressor.load_state_dict(torch.load(comp_path, map_location=C.DEVICE, weights_only=True))
+        model = cls(tokenizer, llm, projector, compressor=compressor)
         embed_path = os.path.join(saved_run_dir, "embed.pt") if saved_run_dir is not None else None
         model.setup_embeddings(embed_path if embed_path and os.path.exists(embed_path) else None,
                                trainable=trainable and C.TRAIN_EMBEDDINGS)
@@ -71,6 +99,8 @@ class SpeechLLM(nn.Module):
     def save(self, run_dir):
         self.llm.save_pretrained(os.path.join(run_dir, "lora"))
         torch.save(self.projector.state_dict(), os.path.join(run_dir, "proj.pt"))
+        if any(p.requires_grad for p in self.compressor.parameters()):
+            torch.save(self.compressor.state_dict(), os.path.join(run_dir, "compressor.pt"))
         if self.custom_embeddings:
             torch.save(self.llm.get_input_embeddings().weight.data.to(C.DTYPE), os.path.join(run_dir, "embed.pt"))
 
@@ -81,6 +111,9 @@ class SpeechLLM(nn.Module):
     def lora_parameters(self):
         embedding = self.llm.get_input_embeddings().weight
         return [param for param in self.llm.parameters() if param.requires_grad and param is not embedding]
+
+    def compressor_parameters(self):
+        return [param for param in self.compressor.parameters() if param.requires_grad]
 
     def build_inputs(self, batch, is_train, audio_ablation="none"):
         """
@@ -95,14 +128,39 @@ class SpeechLLM(nn.Module):
             but the target), and the ProjectorOutput.
         """
         features, feature_lengths = batch["features"], batch["feature_lengths"]
+        utt_ids = batch.get("id")
         if audio_ablation == "shuffle":
             features, feature_lengths = features.roll(-1, 0), feature_lengths.roll(-1, 0)
+            if utt_ids is not None and len(utt_ids) > 1:
+                utt_ids = list(utt_ids[1:]) + [utt_ids[0]]
         elif audio_ablation == "zeros":
             features = torch.zeros_like(features)
         elif audio_ablation != "none":
             raise ValueError(f"unknown audio ablation {audio_ablation!r} (expected 'none', 'shuffle' or 'zeros')")
         proj_dtype = next(self.projector.parameters()).dtype
-        projected = merge_tokens(self.projector(features.to(C.DEVICE, proj_dtype), feature_lengths.to(C.DEVICE)))
+        features_dev = features.to(C.DEVICE, proj_dtype)
+        feature_lengths_dev = feature_lengths.to(C.DEVICE)
+        projected = self.projector(features_dev, feature_lengths_dev)
+        if C.COMPRESSOR != "none":
+            energy = compute_token_energy(features_dev, projected.lengths, C.STACK, mel_lengths=feature_lengths_dev)
+            aux_features = {
+                "mel": features_dev,
+                "mel_lengths": feature_lengths_dev,
+                "energy": energy,
+                "utt_ids": utt_ids,
+            }
+            compress_out = self.compressor(projected.embeds, projected.lengths, C.COMPRESS_RETENTION, aux_features)
+            self.last_compress_output = compress_out
+            aux_loss = projected.aux_loss
+            if compress_out.aux_loss is not None and (
+                compress_out.aux_loss.requires_grad or float(compress_out.aux_loss.detach().item()) != 0.0
+            ):
+                aux_loss = compress_out.aux_loss if aux_loss is None else aux_loss + compress_out.aux_loss
+            stats = {**projected.stats, **compress_out.stats}
+            projected = ProjectorOutput(compress_out.z, compress_out.out_lengths, aux_loss, stats)
+        else:
+            self.last_compress_output = None
+            projected = merge_tokens(projected)
 
         embed_tokens = self.llm.get_input_embeddings()
         has_bos = self.tokenizer.bos_token_id is not None
@@ -215,7 +273,10 @@ class SpeechLLM(nn.Module):
             n_params = sum(p.numel() for p in child.parameters())
             if n_params:
                 rows.append((f"  {child_name}", *count(child.parameters())))
-        total = count(list(self.llm.parameters()) + list(self.projector.parameters()))
+        comp_params = list(self.compressor.parameters())
+        if comp_params:
+            rows.append((f"compressor ({self.compressor.name})", *count(comp_params)))
+        total = count(list(self.llm.parameters()) + list(self.projector.parameters()) + comp_params)
         rows.append(("total", *total))
 
         def fmt_count(n):
@@ -235,4 +296,6 @@ class SpeechLLM(nn.Module):
             "params_lora": count(lora_params)[0],
             "params_projector": count(self.projector.parameters())[0],
         }
+        if comp_params:
+            counts["params_compressor"] = count(comp_params)[0]
         return "\n".join(lines), counts

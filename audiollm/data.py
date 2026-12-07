@@ -4,6 +4,7 @@ Corpora and batching: split specs -> utterance records, SpeechDataset (features 
 A record is {"id", "path", "text", "sec"}. The dataset emits frame-level features from a featurizer
 (audiollm/features.py); how frames become tokens is up to the projector, so the data side never depends on it.
 """
+import hashlib
 import json
 import random
 import re
@@ -117,8 +118,40 @@ def load_validation_items(split_name):
     return sorted(random.Random(C.SEED).sample(items, min(C.VAL_N, len(items))), key=lambda it: it["id"])
 
 
+def compute_file_sha256(path):
+    """Streaming SHA-256 hex digest of a file."""
+    hasher = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def verify_file_sha256(path, expected_sha256):
+    """Verify a file's SHA-256 hex digest matches expected_sha256; raises ValueError on mismatch."""
+    expected = expected_sha256.strip().lower()
+    actual = compute_file_sha256(path)
+    if actual != expected:
+        raise ValueError(f"SHA-256 mismatch for {path}: expected {expected}, got {actual}")
+    return actual
+
+
 def load_train_items():
-    """TRAIN_SPLIT utterances inside [MIN_TRAIN_SEC, MAX_TRAIN_SEC]."""
+    """TRAIN_MANIFEST (locked JSONL) if set, else TRAIN_SPLIT utterances inside [MIN_TRAIN_SEC, MAX_TRAIN_SEC]."""
+    if C.TRAIN_MANIFEST:
+        manifest_path = Path(C.TRAIN_MANIFEST)
+        if not manifest_path.exists():
+            raise FileNotFoundError(f"TRAIN_MANIFEST not found: {manifest_path}")
+        if C.TRAIN_MANIFEST_SHA256:
+            verify_file_sha256(manifest_path, C.TRAIN_MANIFEST_SHA256)
+        with open(manifest_path, encoding="utf-8") as handle:
+            items = [json.loads(line) for line in handle if line.strip()]
+        if C.REPLAY_SPLIT:
+            if not 0 < C.REPLAY_FRACTION < 1:
+                raise ValueError("REPLAY_FRACTION must be between 0 and 1")
+            replay = load_split(C.REPLAY_SPLIT, lang="en")
+            items += [dict(item, replay=True) for item in replay if C.MIN_TRAIN_SEC <= item["sec"] <= C.MAX_TRAIN_SEC]
+        return items
     items = load_split(C.TRAIN_SPLIT)
     if C.REPLAY_SPLIT:
         if not 0 < C.REPLAY_FRACTION < 1:
