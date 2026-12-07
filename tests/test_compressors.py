@@ -467,6 +467,26 @@ class TestKhoi2Refinements(unittest.TestCase):
             self.assertLessEqual(int(touches.max()), 2)
             self.assertGreaterEqual(int(touches.min()), 1)
 
+    @unittest.skipUnless(torch.cuda.is_available(), "GPU-only: MIOpen/cuDNN kernels are where batch variance appears")
+    def test_khoi2_gpu_batch_invariance(self):
+        dev = "cuda"
+        lengths_list = [37, 120, 5, 1, 2, 250, 64, 90]
+        h, lengths, aux = _make_batch(lengths_list, hidden_size=64)
+        h, lengths = h.to(dev), lengths.to(dev)
+        aux = {k: (v.to(dev) if torch.is_tensor(v) else v) for k, v in aux.items()}
+        for name in ("random_adjacent", "silence_first", "info_if"):
+            comp = _build_for_test(name, hidden_size=64).to(dev).eval()
+            for r in (0.75, 0.5):
+                out_b = comp(h, lengths, retention=r, aux_features=aux)
+                for i, n_i in enumerate(lengths_list):
+                    t_i = int(aux["mel_lengths"][i])
+                    aux_i = {"mel": aux["mel"][i:i + 1, :t_i], "mel_lengths": aux["mel_lengths"][i:i + 1],
+                             "energy": aux["energy"][i:i + 1, :n_i], "utt_ids": [aux["utt_ids"][i]]}
+                    out_1 = comp(h[i:i + 1, :n_i], lengths[i:i + 1], retention=r, aux_features=aux_i)
+                    m_i = int(out_1.out_lengths[0])
+                    self.assertLess((out_1.z[0, :m_i] - out_b.z[i, :m_i]).abs().max().item(), 1e-4, (name, r, i))
+                    self.assertEqual(out_1.group_spans[0], out_b.group_spans[i], (name, r, i))
+
     def test_random_adjacent_hash_is_device_free_and_seeded(self):
         h, lengths, aux = _make_batch([30, 30, 12])
         aux_same = dict(aux, utt_ids=["a", "a", "b"])

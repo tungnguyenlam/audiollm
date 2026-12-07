@@ -11,7 +11,6 @@ from audiollm.compressors.base import (
     CompressOutput,
     compute_stats,
     exact_budget,
-    integrate_and_fire,
     make_identity_output,
     mask_padding,
 )
@@ -156,6 +155,14 @@ class InfoIFCompressor(BaseCompressor):
         for p in self.predictor.parameters():
             p.requires_grad_(False)
         self.predictor.eval()
+        # The frozen predictor always runs in float64: in fp32 the batched MIOpen/cuDNN GRU gives surprisals that
+        # depend on batch composition (|ds| ~ 6e-5 measured on the RX 9060 XT), which moves IF boundaries and breaks
+        # batch invariance; float64 takes the native kernel and is exactly invariant (and no slower on ROCm).
+        self.predictor.double()
+
+    def _ensure_fp64_predictor(self):
+        if next(self.predictor.parameters()).dtype != torch.float64:
+            self.predictor.double()
 
     def train(self, mode: bool = True):
         super().train(mode)
@@ -180,6 +187,7 @@ class InfoIFCompressor(BaseCompressor):
 
         with torch.no_grad():
             if aux.get("mel") is not None:
+                self._ensure_fp64_predictor()
                 pred_device = next(self.predictor.parameters()).device
                 mel = aux["mel"].to(device=pred_device)
                 mel_lengths = aux.get("mel_lengths")
@@ -190,7 +198,7 @@ class InfoIFCompressor(BaseCompressor):
                     lengths_long.to(device=pred_device),
                     stack=self.stack,
                     mel_lengths=mel_lengths,
-                ).to(device=h.device, dtype=torch.float32)
+                ).to(device=h.device, dtype=torch.float64)
                 if s_t.shape[1] < n_max:
                     s_t = F.pad(s_t, (0, n_max - s_t.shape[1]), value=0.0)
                 elif s_t.shape[1] > n_max:
@@ -198,14 +206,14 @@ class InfoIFCompressor(BaseCompressor):
             else:
                 h_f = mask_padding(h.detach().float(), lengths_long)
                 diffs = torch.linalg.vector_norm(h_f[:, 1:] - h_f[:, :-1], dim=-1)
-                s_t = F.pad(diffs, (1, 0), value=0.0)
+                s_t = F.pad(diffs, (1, 0), value=0.0).double()
 
             s_tilde = torch.clamp(s_t - self.s_floor, min=self.eps)
             s_tilde = mask_padding(s_tilde, lengths_long)
-            alpha = water_fill_alpha(s_tilde, lengths_long, out_lengths)
+            alpha = water_fill_alpha(s_tilde, lengths_long, out_lengths, out_dtype=torch.float64)
             n_capped = int((alpha >= 1.0 - 1e-6).sum().item())  # padding has alpha = 0
 
-        z, out_lengths, group_spans = integrate_and_fire(h, alpha, lengths_long, out_lengths)
+        z, group_spans = capped_integrate_and_fire(h, alpha, lengths_long, out_lengths)
         valid_tokens = max(1, int(lengths_long.sum().item()))
         mean_surprisal = float(mask_padding(s_t, lengths_long).sum().item() / valid_tokens)
         return CompressOutput(
@@ -220,7 +228,12 @@ class InfoIFCompressor(BaseCompressor):
         )
 
 
-def water_fill_alpha(s_tilde: torch.Tensor, lengths: torch.Tensor, out_lengths: torch.Tensor) -> torch.Tensor:
+def water_fill_alpha(
+    s_tilde: torch.Tensor,
+    lengths: torch.Tensor,
+    out_lengths: torch.Tensor,
+    out_dtype: torch.dtype = torch.float32,
+) -> torch.Tensor:
     """
     Exact-mass IF weights with a per-token cap: alpha_t = min(1, c_i * s~_t), sum_t alpha_t = M_i exactly.
 
@@ -250,4 +263,69 @@ def water_fill_alpha(s_tilde: torch.Tensor, lengths: torch.Tensor, out_lengths: 
     c = (m - k_star).double() / s_k
     alpha = torch.minimum(torch.ones_like(s), c.unsqueeze(1) * s)
     alpha = torch.where(m.unsqueeze(1) >= lengths_long.unsqueeze(1), torch.ones_like(alpha), alpha)
-    return torch.where(valid, alpha, zero).to(torch.float32)
+    return torch.where(valid, alpha, zero).to(out_dtype)
+
+
+def capped_integrate_and_fire(
+    h: torch.Tensor,
+    alpha: torch.Tensor,
+    lengths: torch.Tensor,
+    out_lengths: torch.Tensor,
+    tol: float = 1e-9,
+) -> tuple[torch.Tensor, list[list[tuple[int, int]]]]:
+    """
+    O(N) integrate-and-fire for weights with alpha_t <= 1 and sum_t alpha_t = M_i (water_fill_alpha output).
+
+    With C_t = sum_{u <= t} alpha_u (rescaled so C_{N_i - 1} = M_i exactly) and j0 = floor(C_{t-1}), token t gives
+    w0 = min(C_t, j0 + 1) - C_{t-1} to output j0 and w1 = max(C_t - (j0 + 1), 0) to output j0 + 1 (never more, since
+    alpha_t <= 1). z_j = sum_t w h_t / sum_t w. Weights are computed in float64 without grad (the boundaries are not
+    learned); the gradient flows through h. Unlike the shared O(N M) overlap engine in float32, the float64 prefix sum
+    makes boundary decisions independent of padding / batch composition on GPU (fp32 resolution at C ~ 300 is 3e-5).
+    """
+    batch_size, n_max, hidden = h.shape
+    device = h.device
+    lengths_long = lengths.to(device=device, dtype=torch.long)
+    m = out_lengths.to(device=device, dtype=torch.long)
+    m_max = int(m.max().item())
+    valid = torch.arange(n_max, device=device).unsqueeze(0) < lengths_long.unsqueeze(1)
+
+    with torch.no_grad():
+        a = torch.where(valid, alpha.double(), torch.zeros((), device=device, dtype=torch.float64))
+        c = torch.cumsum(a, dim=1)
+        total = c.gather(1, (lengths_long - 1).clamp(min=0).unsqueeze(1)).clamp(min=1e-300)
+        scale = m.double().unsqueeze(1) / total
+        c = c * scale
+        c_prev = c - a * scale
+        m_last = (m - 1).unsqueeze(1)
+        j0 = torch.floor(c_prev + tol).to(torch.long).clamp(min=0)
+        j0 = torch.minimum(j0, m_last)
+        w0 = (torch.minimum(c, (j0 + 1).double()) - c_prev).clamp(min=0.0)
+        w1 = (c - (j0 + 1).double()).clamp(min=0.0)
+        has_w1 = (w1 > tol) & (j0 + 1 <= m_last)
+        w1 = torch.where(has_w1, w1, torch.zeros_like(w1))
+        j1 = torch.where(has_w1, j0 + 1, j0)
+        w0 = torch.where(valid, w0, torch.zeros_like(w0)).to(torch.float32)
+        w1 = torch.where(valid, w1, torch.zeros_like(w1)).to(torch.float32)
+        scratch = torch.full_like(j0, m_max)
+        idx0 = torch.where(valid, j0, scratch)
+        idx1 = torch.where(valid, j1, scratch)
+
+    h_f = torch.where(valid.unsqueeze(-1), h.float(), torch.zeros((), device=device, dtype=torch.float32))
+    sums = torch.zeros(batch_size, m_max + 1, hidden, device=device, dtype=torch.float32)
+    sums = sums.scatter_add(1, idx0.unsqueeze(-1).expand(-1, -1, hidden), h_f * w0.unsqueeze(-1))
+    sums = sums.scatter_add(1, idx1.unsqueeze(-1).expand(-1, -1, hidden), h_f * w1.unsqueeze(-1))
+    mass = torch.zeros(batch_size, m_max + 1, device=device, dtype=torch.float32)
+    mass = mass.scatter_add(1, idx0, w0).scatter_add(1, idx1, w1)
+    z = sums[:, :m_max] / mass[:, :m_max].clamp(min=1e-12).unsqueeze(-1)
+    z = mask_padding(z, m).to(dtype=h.dtype)
+
+    with torch.no_grad():
+        big = torch.full_like(j0, 1 << 40)
+        lo = torch.where(valid, j0, big).contiguous()
+        hi = torch.where(valid, j1, big).contiguous()
+        bins = torch.arange(m_max, device=device).unsqueeze(0).expand(batch_size, -1).contiguous()
+        first = torch.searchsorted(hi, bins, right=False)
+        last = torch.searchsorted(lo, bins, right=True)  # exclusive end
+        first_cpu, last_cpu, m_cpu = first.cpu().tolist(), last.cpu().tolist(), m.cpu().tolist()
+    group_spans = [list(zip(first_cpu[i][: m_cpu[i]], last_cpu[i][: m_cpu[i]])) for i in range(batch_size)]
+    return z, group_spans
