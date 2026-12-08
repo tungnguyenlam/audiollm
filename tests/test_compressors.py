@@ -496,6 +496,73 @@ class TestKhoi2Refinements(unittest.TestCase):
         out_s1 = build_compressor("random_adjacent", 64, seed=1)(h, lengths, 0.5, aux_same)
         self.assertNotEqual(out.group_spans[0], out_s1.group_spans[0])
 
+    def test_conv_mel_predictor_causal_and_checkpoint_roundtrip(self):
+        from audiollm.compressors import CausalConvMelPredictor, load_mel_predictor_checkpoint
+
+        torch.manual_seed(0)
+        pred = CausalConvMelPredictor().eval()
+        n_params = sum(p.numel() for p in pred.parameters())
+        self.assertGreaterEqual(n_params, 1_000_000)
+        self.assertLessEqual(n_params, 3_000_000)
+
+        g = torch.Generator().manual_seed(77)
+        mel = torch.randn((2, 300, 80), generator=g)
+        cutoff = 150
+        mel_perturbed = mel.clone()
+        mel_perturbed[:, cutoff:, :] += 50.0
+        with torch.no_grad():
+            mu1, lv1 = pred(mel)
+            mu2, lv2 = pred(mel_perturbed)
+        # frame u depends only on frames < u: predictions up to and including `cutoff` are unchanged
+        self.assertEqual((mu1[:, : cutoff + 1] - mu2[:, : cutoff + 1]).abs().max().item(), 0.0)
+        self.assertEqual((lv1[:, : cutoff + 1] - lv2[:, : cutoff + 1]).abs().max().item(), 0.0)
+        self.assertGreater((mu1[:, cutoff + 1:] - mu2[:, cutoff + 1:]).abs().max().item(), 0.0)
+        # a single-frame change only reaches the next `receptive_field` predictions (finite context, no recurrence)
+        mel_one = mel.clone()
+        mel_one[:, cutoff, :] += 50.0
+        with torch.no_grad():
+            mu3, _ = pred(mel_one)
+        far = cutoff + pred.receptive_field + 1
+        self.assertGreater((mu3[:, cutoff + 1:far] - mu1[:, cutoff + 1:far]).abs().max().item(), 0.0)
+        torch.testing.assert_close(mu3[:, far:], mu1[:, far:], rtol=0, atol=1e-5)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "conv.pt"
+            torch.save({"state_dict": pred.state_dict(), "arch": pred.arch_dict(), "val_nll": 0.0}, path)
+            loaded = load_mel_predictor_checkpoint(str(path)).eval()
+            self.assertIsInstance(loaded, CausalConvMelPredictor)
+            with torch.no_grad():
+                torch.testing.assert_close(loaded(mel)[0], mu1, rtol=0, atol=0)
+            # legacy GRU checkpoints (arch without "type") still load as the GRU
+            gru = CausalMelPredictor(input_dim=80, hidden_size=32, num_layers=1)
+            legacy = {"input_dim": 80, "hidden_size": 32, "num_layers": 1, "min_log_var": -6.0, "max_log_var": 6.0}
+            torch.save({"state_dict": gru.state_dict(), "arch": legacy}, Path(tmp) / "gru.pt")
+            self.assertIsInstance(load_mel_predictor_checkpoint(str(Path(tmp) / "gru.pt")), CausalMelPredictor)
+
+    def test_info_if_with_conv_predictor_budget_and_batch_invariance(self):
+        from audiollm.compressors import CausalConvMelPredictor
+        from audiollm.compressors.info_if import InfoIFCompressor
+
+        devices = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+        lengths_list = [37, 120, 5, 1, 2, 250, 64, 90]
+        for dev in devices:
+            torch.manual_seed(3)
+            comp = InfoIFCompressor(predictor=CausalConvMelPredictor(), s_floor=0.0, stack=8).to(dev).eval()
+            h, lengths, aux = _make_batch(lengths_list, hidden_size=64, pad_garbage=True)
+            h, lengths = h.to(dev), lengths.to(dev)
+            aux = {k: (v.to(dev) if torch.is_tensor(v) else v) for k, v in aux.items()}
+            for r in (0.75, 0.5):
+                out_b = comp(h, lengths, retention=r, aux_features=aux)
+                torch.testing.assert_close(out_b.out_lengths.cpu(), exact_budget(lengths.cpu(), r))
+                for i, n_i in enumerate(lengths_list):
+                    t_i = int(aux["mel_lengths"][i])
+                    aux_i = {"mel": aux["mel"][i:i + 1, :t_i], "mel_lengths": aux["mel_lengths"][i:i + 1],
+                             "energy": aux["energy"][i:i + 1, :n_i], "utt_ids": [aux["utt_ids"][i]]}
+                    out_1 = comp(h[i:i + 1, :n_i], lengths[i:i + 1], retention=r, aux_features=aux_i)
+                    m_i = int(out_1.out_lengths[0])
+                    self.assertLess((out_1.z[0, :m_i] - out_b.z[i, :m_i]).abs().max().item(), 1e-4, (dev, r, i))
+                    self.assertEqual(out_1.group_spans[0], out_b.group_spans[i], (dev, r, i))
+
 
 if __name__ == "__main__":
     unittest.main()

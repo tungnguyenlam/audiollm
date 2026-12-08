@@ -17,7 +17,13 @@ from audiollm.compressors.heuristics import (
     SilenceFirstCompressor,
     UniformMeanCompressor,
 )
-from audiollm.compressors.info_if import CausalMelPredictor, InfoIFCompressor
+from audiollm.compressors.info_if import (
+    CausalConvMelPredictor,
+    CausalMelPredictor,
+    InfoIFCompressor,
+    build_mel_predictor,
+    load_mel_predictor_checkpoint,
+)
 
 COMPRESSORS = {
     "none": NoMergeCompressor,
@@ -88,6 +94,9 @@ __all__ = [
     "SilenceFirstCompressor",
     "AffinityCompressor",
     "CausalMelPredictor",
+    "CausalConvMelPredictor",
+    "build_mel_predictor",
+    "load_mel_predictor_checkpoint",
     "InfoIFCompressor",
     "CIFCompressor",
     "build_compressor",

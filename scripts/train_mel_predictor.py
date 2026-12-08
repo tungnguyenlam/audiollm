@@ -28,7 +28,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from audiollm import config as C
-from audiollm.compressors.info_if import CausalMelPredictor
+from audiollm.compressors.info_if import CausalConvMelPredictor, CausalMelPredictor
 from audiollm.data import create_length_batched_sampler, init_dataloader_worker, verify_file_sha256
 from audiollm.features import LogMelFeaturizer
 from audiollm.utils import seed_everything
@@ -181,13 +181,7 @@ def save_predictor_checkpoint(path: Path, model: CausalMelPredictor, metadata: d
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "state_dict": {k: v.detach().cpu() for k, v in model.state_dict().items()},
-        "arch": {
-            "input_dim": int(model.input_dim),
-            "hidden_size": int(model.hidden_size),
-            "num_layers": int(model.num_layers),
-            "min_log_var": float(model.min_log_var),
-            "max_log_var": float(model.max_log_var),
-        },
+        "arch": model.arch_dict(),
         **metadata,
     }
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -205,6 +199,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--mvn_path", default=DEFAULT_MVN_PATH)
     ap.add_argument("--hours", type=float, default=200.0, help="Audio hours sampled deterministically from train manifest")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--arch", choices=("gru", "conv"), default="gru",
+                    help="gru = 2-layer GRU (sequential); conv = dilated causal TCN (parallel over time)")
+    ap.add_argument("--channels", type=int, default=192, help="conv: channel width")
     ap.add_argument("--hidden_size", type=int, default=384)
     ap.add_argument("--num_layers", type=int, default=2)
     ap.add_argument("--epochs", type=int, default=2)
@@ -250,13 +247,16 @@ def train_mel_predictor(args: argparse.Namespace) -> dict:
         worker_init_fn=init_dataloader_worker,
     )
 
-    model = CausalMelPredictor(
-        input_dim=C.N_MELS,
-        hidden_size=args.hidden_size,
-        num_layers=args.num_layers,
-    ).to(args.device)
+    if args.arch == "conv":
+        model = CausalConvMelPredictor(input_dim=C.N_MELS, channels=args.channels).to(args.device)
+    else:
+        model = CausalMelPredictor(
+            input_dim=C.N_MELS,
+            hidden_size=args.hidden_size,
+            num_layers=args.num_layers,
+        ).to(args.device)
     n_params = sum(p.numel() for p in model.parameters())
-    print(f"[mel_predictor] CausalMelPredictor params={n_params:,}", flush=True)
+    print(f"[mel_predictor] {type(model).__name__} params={n_params:,} arch={model.arch_dict()}", flush=True)
 
     steps_per_epoch = max(1, math.ceil(len(train_items) / args.batch_size))
     total_steps = args.max_steps if args.max_steps is not None else args.epochs * steps_per_epoch

@@ -21,7 +21,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from audiollm import config as C
 from audiollm.compressors.base import compute_token_energy
-from audiollm.compressors.info_if import CausalMelPredictor
+from audiollm.compressors.info_if import CausalMelPredictor, load_mel_predictor_checkpoint
 from audiollm.data import verify_file_sha256
 from audiollm.features import LogMelFeaturizer
 
@@ -33,21 +33,7 @@ DEFAULT_OUT_PATH = "data/manifests/calibration_thresholds.json"
 
 def load_mel_predictor(predictor_path: str | Path, device: str = "cpu") -> CausalMelPredictor:
     """Load a CausalMelPredictor checkpoint (supports metadata wrapper dict or bare state_dict)."""
-    ckpt = torch.load(predictor_path, map_location="cpu", weights_only=True)
-    if isinstance(ckpt, dict) and "state_dict" in ckpt:
-        state = ckpt["state_dict"]
-        cfg = ckpt.get("arch", ckpt)
-        predictor = CausalMelPredictor(
-            input_dim=int(cfg.get("input_dim", C.N_MELS)),
-            hidden_size=int(cfg.get("hidden_size", 384)),
-            num_layers=int(cfg.get("num_layers", 2)),
-            min_log_var=float(cfg.get("min_log_var", -6.0)),
-            max_log_var=float(cfg.get("max_log_var", 6.0)),
-        )
-    else:
-        state = ckpt
-        predictor = CausalMelPredictor(input_dim=C.N_MELS)
-    predictor.load_state_dict(state)
+    predictor = load_mel_predictor_checkpoint(str(predictor_path), input_dim=C.N_MELS)  # GRU or conv, from "arch"
     predictor.to(device)
     predictor.eval()
     for p in predictor.parameters():

@@ -58,6 +58,10 @@ class CausalMelPredictor(nn.Module):
         log_var = log_var.clamp(min=self.min_log_var, max=self.max_log_var)
         return mu, log_var
 
+    def arch_dict(self) -> dict:
+        return {"type": "gru", "input_dim": self.input_dim, "hidden_size": self.hidden_size,
+                "num_layers": self.num_layers, "min_log_var": self.min_log_var, "max_log_var": self.max_log_var}
+
     def frame_nll(self, mel: torch.Tensor, mel_lengths: torch.Tensor | None = None) -> torch.Tensor:
         """Per-frame diagonal-Gaussian negative log-likelihood [B, T] (padded frames masked to 0)."""
         param_dtype = next(self.parameters()).dtype
@@ -119,6 +123,110 @@ class CausalMelPredictor(nn.Module):
         return mask_padding(nll_sum / frame_cnt, token_lengths_long)
 
 
+class _CausalConvBlock(nn.Module):
+    """Pre-norm residual block: x + W_1x1(GELU(dilated causal conv(LN(x)))). Left-padding only, so frame u sees <= u."""
+
+    def __init__(self, channels: int, kernel_size: int, dilation: int):
+        super().__init__()
+        self.left_pad = (kernel_size - 1) * dilation
+        self.norm = nn.LayerNorm(channels)
+        self.conv = nn.Conv1d(channels, channels, kernel_size, dilation=dilation)
+        self.proj = nn.Conv1d(channels, channels, 1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:  # x: [B, C, T]
+        y = self.norm(x.transpose(1, 2)).transpose(1, 2)
+        y = self.conv(F.pad(y, (self.left_pad, 0)))
+        return x + self.proj(F.gelu(y))
+
+
+class CausalConvMelPredictor(nn.Module):
+    """
+    Strictly causal next-frame Gaussian log-Mel predictor built from dilated causal 1-D convolutions (a TCN), the
+    workplan's allowed alternative to the GRU. Same interface and Gaussian head as CausalMelPredictor, but it is parallel
+    over time: a GRU must step through ~11k frames sequentially for a 110 s clip (~2.5 s on the RX 9060 XT), which
+    outweighs the prefill time that compression saves. Defaults: 192 channels, kernel 3, dilations (1..16) x 2 ->
+    1.52 M params, receptive field 1 + 2 * 2 * 31 = 125 frames (1.25 s) of strictly past context.
+    """
+
+    def __init__(
+        self,
+        input_dim: int = 80,
+        channels: int = 192,
+        kernel_size: int = 3,
+        dilations: tuple[int, ...] = (1, 2, 4, 8, 16, 1, 2, 4, 8, 16),
+        min_log_var: float = -6.0,
+        max_log_var: float = 6.0,
+    ):
+        super().__init__()
+        self.input_dim = int(input_dim)
+        self.channels = int(channels)
+        self.kernel_size = int(kernel_size)
+        self.dilations = tuple(int(d) for d in dilations)
+        self.min_log_var = float(min_log_var)
+        self.max_log_var = float(max_log_var)
+        self.inp = nn.Conv1d(self.input_dim, self.channels, 1)
+        self.blocks = nn.ModuleList(_CausalConvBlock(self.channels, self.kernel_size, d) for d in self.dilations)
+        self.out_norm = nn.LayerNorm(self.channels)
+        self.head = nn.Linear(self.channels, 2 * self.input_dim)
+
+    @property
+    def receptive_field(self) -> int:
+        """Number of past frames (strictly before u) that can influence the prediction for frame u."""
+        return 1 + sum((self.kernel_size - 1) * d for d in self.dilations)
+
+    def forward(self, mel: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return (mu, log_var) each [B, T, input_dim] strictly causally from mel_{<u}."""
+        batch_size, num_frames, feat_dim = mel.shape
+        if num_frames == 0:
+            empty = mel.new_zeros((batch_size, 0, feat_dim))
+            return empty, empty
+        x_in = torch.cat([mel.new_zeros((batch_size, 1, feat_dim)), mel[:, :-1, :]], dim=1)  # shift: u sees < u
+        x = self.inp(x_in.transpose(1, 2))
+        for block in self.blocks:
+            x = block(x)
+        params = self.head(self.out_norm(x.transpose(1, 2)))
+        mu, log_var = params.chunk(2, dim=-1)
+        log_var = log_var.clamp(min=self.min_log_var, max=self.max_log_var)
+        return mu, log_var
+
+    def arch_dict(self) -> dict:
+        return {"type": "conv", "input_dim": self.input_dim, "channels": self.channels,
+                "kernel_size": self.kernel_size, "dilations": list(self.dilations),
+                "min_log_var": self.min_log_var, "max_log_var": self.max_log_var}
+
+    frame_nll = CausalMelPredictor.frame_nll
+    token_surprisal = CausalMelPredictor.token_surprisal
+
+
+def build_mel_predictor(arch: dict | None = None, input_dim: int = 80) -> nn.Module:
+    """Build a Mel predictor from a checkpoint "arch" dict. Missing "type" means the original GRU (legacy checkpoints)."""
+    arch = dict(arch or {})
+    kind = arch.pop("type", "gru")
+    arch.setdefault("input_dim", input_dim)
+    if kind == "gru":
+        keys = ("input_dim", "hidden_size", "num_layers", "min_log_var", "max_log_var")
+        return CausalMelPredictor(**{k: arch[k] for k in keys if k in arch})
+    if kind == "conv":
+        keys = ("input_dim", "channels", "kernel_size", "dilations", "min_log_var", "max_log_var")
+        kwargs = {k: arch[k] for k in keys if k in arch}
+        if "dilations" in kwargs:
+            kwargs["dilations"] = tuple(kwargs["dilations"])
+        return CausalConvMelPredictor(**kwargs)
+    raise ValueError(f"unknown Mel predictor type {kind!r} (expected 'gru' or 'conv')")
+
+
+def load_mel_predictor_checkpoint(path: str, input_dim: int = 80) -> nn.Module:
+    """Load a predictor checkpoint ({"state_dict", "arch", ...} or a bare GRU state_dict) on CPU."""
+    ckpt = torch.load(path, map_location="cpu", weights_only=True)
+    if isinstance(ckpt, dict) and "state_dict" in ckpt:
+        predictor = build_mel_predictor(ckpt.get("arch"), input_dim=input_dim)
+        predictor.load_state_dict(ckpt["state_dict"])
+    else:
+        predictor = CausalMelPredictor(input_dim=input_dim)
+        predictor.load_state_dict(ckpt)
+    return predictor
+
+
 class InfoIFCompressor(BaseCompressor):
     """
     Information-Rate Integrate-and-Fire compressor: allocates token budget proportionally to
@@ -129,7 +237,7 @@ class InfoIFCompressor(BaseCompressor):
 
     def __init__(
         self,
-        predictor: CausalMelPredictor | None = None,
+        predictor: nn.Module | None = None,
         predictor_path: str = "",
         s_floor: float = 0.0,
         eps: float = 1e-4,
@@ -143,21 +251,19 @@ class InfoIFCompressor(BaseCompressor):
         self.stack = int(stack)
         if predictor is not None:
             self.predictor = predictor
+        elif predictor_path:
+            self.predictor = load_mel_predictor_checkpoint(predictor_path, input_dim=mel_dim)
         else:
             with torch.random.fork_rng(devices=[]):
                 torch.manual_seed(int(seed))
                 self.predictor = CausalMelPredictor(input_dim=mel_dim)
-            if predictor_path:
-                state = torch.load(predictor_path, map_location="cpu", weights_only=True)
-                if isinstance(state, dict) and "state_dict" in state:
-                    state = state["state_dict"]
-                self.predictor.load_state_dict(state)
         for p in self.predictor.parameters():
             p.requires_grad_(False)
         self.predictor.eval()
         # The frozen predictor always runs in float64: in fp32 the batched MIOpen/cuDNN GRU gives surprisals that
         # depend on batch composition (|ds| ~ 6e-5 measured on the RX 9060 XT), which moves IF boundaries and breaks
-        # batch invariance; float64 takes the native kernel and is exactly invariant (and no slower on ROCm).
+        # batch invariance; float64 takes the native kernels and is invariant. Applies to the conv predictor too
+        # (fp32 conv algorithm choice can depend on the batch shape).
         self.predictor.double()
 
     def _ensure_fp64_predictor(self):
