@@ -78,3 +78,15 @@ Earlier months: `docs/worklog_archive/YYYY-MM.md`.
   (refs_compression.bib), TestKhoi2Refinements -> TestCompressorRefinements. "Khối 2" in comments -> "token compression".
 - Level 1 queue stop file is now results/compression_queue.STOP; results/khoi2_queue.STOP is a symlink to it, so
   `touch results/compression_queue.STOP` also stops the queue already running with the old script.
+
+## 2026-12-09 - Merged master into quy/token-compression; info-IF Level 1 switched to the fp32 predictor
+- Merged master 85b199f (audio read retry, workplan PDF): code conflicts resolved to the branch (master's copies equal
+  the a5f1d19 snapshot). Level 1 runs launched from now on get the retry; the running silence_first r050 does not.
+- New COMPRESS_PREDICTOR_DTYPE (default float64). scripts/check_info_if_invariance.py, 512 calib utts x 12 batch
+  layouts: fp64 exact (0 span mismatch, |dz| 4.8e-7, |ds| 0); fp32 0 span mismatch but |dz| 1.01e-4 > 1e-4 tolerance,
+  |ds| 1.7e-2: fp32 GEMMs depend on row position/M on the RX 9060 XT (hipBLASLt and rocBLAS; chunking does not help).
+- Level 0 arm info_if_fp32 (epoch_4, full sets): 12.68/28.75, 16.37/31.59, 26.29/40.99, 63.19/72.62 at R .93/.87/.75/.50;
+  TOST-equivalent to fp64 info_if everywhere (|delta| <= 0.13 pp, none significant).
+- Decision (Quý): info-IF Level 1 configs use float32 (~0.30 vs ~0.52 s/step; 18 vs 116 ms predictor per 110 s).
+  Reported as a deviation from contract item 3. Revert before ~15:45 Dec 9 with
+  `make_compression_configs.py --arms info_if --predictor_dtype float64`. Details: report/compression/STATUS.md.
