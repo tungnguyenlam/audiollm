@@ -35,6 +35,8 @@ def main():
     ap.add_argument("--seeds", nargs="+", type=int, default=[0])
     ap.add_argument("--tag", default="4ep", help="schedule tag in RUN_NAME / file name")
     ap.add_argument("--out_dir", default="configs")
+    ap.add_argument("--predictor_dtype", choices=["float64", "float32"], default="float64",
+                    help="info_if Mel predictor precision (COMPRESS_PREDICTOR_DTYPE)")
     args = ap.parse_args()
 
     base = json.loads((REPO_ROOT / args.base).read_text())
@@ -61,6 +63,8 @@ def main():
                     "COMPRESS_S_FLOOR": float(calib.get("s_floor", 0.0)) if arm == "info_if" else 0.0,
                     "COMPRESS_MEL_PREDICTOR": predictor if arm == "info_if" else "",
                 })
+                if arm == "info_if":
+                    cfg["COMPRESS_PREDICTOR_DTYPE"] = args.predictor_dtype
                 out = REPO_ROOT / args.out_dir / f"level1_{arm}_{rtag}_{args.tag}_seed{seed}.json"
                 out.write_text(json.dumps(cfg, indent=2) + "\n")
                 written.append(str(out.relative_to(REPO_ROOT)))
