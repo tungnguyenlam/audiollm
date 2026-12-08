@@ -1,0 +1,9 @@
+data/esb/voxpopuli
+data/esb/.cache/huggingface/download/voxpopuli
+data/esb/ami
+data/esb/.cache/huggingface/download/ami
+data/esb/earnings22
+data/esb/.cache/huggingface/download/earnings22
+data/esb/gigaspeech
+data/esb/.cache/huggingface/download/gigaspeech
+data/corpora/fleurs_en/parquet-data/en_us/test-00000-of-00001.parquet

@@ -349,6 +349,7 @@ def load_eval_model(
     s_floor: float | None = None,
     mel_predictor: str | None = None,
     cif_scale: bool | None = None,
+    device: str | None = None,
 ):
     """
     Load a SpeechLLM checkpoint from `run_dir` with optional Level 0 compressor overrides applied
@@ -364,6 +365,8 @@ def load_eval_model(
         raise FileNotFoundError(f"Checkpoint config.json not found in {run_path}")
     saved_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     C.apply_config(C.with_legacy_defaults(saved_cfg))
+    if device:  # e.g. "cpu" / "mps" for local smoke runs; saved configs say "cuda"
+        C.DEVICE = device
 
     if compressor is not None:
         C.COMPRESSOR = compressor
@@ -532,6 +535,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Benchmark sets (default: librispeech_clean librispeech_other; supports all, openasr, dev-clean, dev-other, local splits)")
     ap.add_argument("--limit", type=int, default=None, help="Optional int cap per set (for fast smoke checks)")
     ap.add_argument("--batch_size", type=int, default=16, help="Eval batch size (default: 16)")
+    ap.add_argument("--device", default=None,
+                    help="Override the checkpoint's DEVICE (e.g. cpu or mps for local Mac smoke runs; default: as saved)")
     ap.add_argument("--seed", type=int, default=None, help="Override seed logged in metadata (default: checkpoint config SEED)")
 
     comp = ap.add_argument_group("Level 0 compressor overrides (applied in-memory without touching checkpoint)")
@@ -629,6 +634,7 @@ def run_cli(argv=None) -> dict:
             s_floor=args.s_floor,
             mel_predictor=args.mel_predictor,
             cif_scale=args.cif_scale,
+            device=args.device,
         )
         from transformers import WhisperTokenizer
         normalizer = WhisperTokenizer.from_pretrained("openai/whisper-large-v3").normalize
@@ -680,6 +686,8 @@ def run_cli(argv=None) -> dict:
             "tost_rel_delta": args.tost_rel_delta,
             "tost_abs_delta": args.tost_abs_delta,
         }
+        if args.device:
+            extra_params["device"] = args.device
 
     comparisons = {}
     if args.compare_against:
