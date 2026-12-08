@@ -18,6 +18,21 @@ manifests). Everything after it is Khối 2 work.
 | Efficiency benchmark | `scripts/bench_efficiency.py` measures merge, prefill, LLM prefill, peak VRAM, LFM2 cache MB and RTF on 60–120 s same-speaker test-clean clips. Smoke-tested only (fresh LoRA on a shared GPU), so there are no real numbers yet. |
 | Writing | `report/khoi2/method_controls_infoif.tex`, `related_work_additions.tex`, `efficiency.tex` (skeleton without numbers), `refs_khoi2.bib`. |
 
+## Update 2026-12-08 afternoon (checkpoints readable)
+
+- Tùng opened epochs 1–3. Root cause of the 0600 files: safetensors' Rust writer ignores umask. Fixed in
+  `SpeechLLM.save` (commit 0657dd5, test added, 30 pass); Tùng applied it to his checkout, but his running baseline
+  still uses the old code, so epoch_4 needs a manual `chmod 664`.
+- **Provisional Level 0** (epoch_2 and epoch_3, 200 utts/set, not in master JSONL): silence_first beats uniform
+  everywhere; random_adjacent is worst; info_if lies between uniform and silence_first (epoch_3: worse than uniform on
+  test-clean). Tables in [provisional_results.md](provisional_results.md).
+- **Efficiency (epoch_2, contended GPU):** cache 14.3 → 10.7 → 7.2 MB at R = 1 / 0.75 / 0.5. The info-IF GRU
+  predictor costs 2.5 s per 110 s clip (fp64 GPU; 0.4 s even on CPU fp32) against < 100 ms of prefill. **A causal
+  Conv1D predictor is needed** for info-IF to have any efficiency case (decision pending).
+- **Armed:** `quy-final-l0` scope runs `scripts/run_khoi2_after_baseline.sh`. It waits for the baseline to exit and
+  for epoch_4 to be readable, then runs the idle-GPU benchmark and the full Level 0 into `master_results.jsonl`.
+  Log: `results/khoi2_final_l0.log`.
+
 ## Findings to carry into the report
 
 - **info-IF is not silence removal.** On calibration audio, silent tokens (20% of input) get 18.4% of the budget at
@@ -35,7 +50,7 @@ manifests). Everything after it is Khối 2 work.
 
 ## Blocked / needs a team decision
 
-1. **Checkpoints are unreadable for `zalo`.** `runs/*/lora/adapter_model.safetensors` is mode 0600 and the ACL mask is
+1. ~~**Checkpoints are unreadable for `zalo`.**~~ Resolved for epochs 1–3 (see the update above). `runs/*/lora/adapter_model.safetensors` is mode 0600 and the ACL mask is
    `---`. Tùng needs to run `setfacl -R -m m::rwx /home/shared/audiollm/runs` (and probably add a umask/ACL fix in
    `model.save`). Until then nobody else can run Level 0, eval or the benchmark on his checkpoints.
 2. **Level 1 epoch budget.** `configs/level1_template.json` uses 1 epoch, LR 1e-4 and warmup 1000. The only no-merge

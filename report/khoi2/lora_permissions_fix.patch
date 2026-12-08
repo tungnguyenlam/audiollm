@@ -1,0 +1,84 @@
+From 0657dd50be241bcb88280e9f9da76c7d7f75a103 Mon Sep 17 00:00:00 2001
+From: Le Tang Phu Quy <letangphuquy4@gmail.com>
+Date: Tue, 8 Dec 2026 11:26:49 +0700
+Subject: [PATCH] =?UTF-8?q?fix(model):=20make=20saved=20LoRA=20files=20gro?=
+ =?UTF-8?q?up-readable;=20add=20Kh=E1=BB=91i=202=20provisional=20+=20after?=
+ =?UTF-8?q?-baseline=20runners?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+safetensors' Rust writer creates adapter_model.safetensors as 0600 regardless of umask, which zeroes the POSIX-ACL
+mask on the shared runs/ tree so teammates cannot load each other's checkpoints. SpeechLLM.save now resets LoRA files
+to 0o666 & ~umask (new test). run_khoi2_provisional_ep2.sh: early Level 0 + efficiency on an intermediate checkpoint,
+written outside master_results.jsonl. run_khoi2_after_baseline.sh: waits for the 4-ep baseline and a readable
+epoch_4, runs the idle-GPU efficiency bench, then Level 0 (no_merge, uniform_mean, silence_first, random_adjacent,
+info_if x R in {.93,.87,.75,.50}) into master_results.jsonl, skipping tags that already exist.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ audiollm/model.py                      | 15 +++++++++++++++
+ tests/test_manifest_and_checkpoints.py | 19 +++++++++++++++++++
+ 2 files changed, 34 insertions(+)
+
+diff --git a/audiollm/model.py b/audiollm/model.py
+index de8d1cb..fc70201 100644
+--- a/audiollm/model.py
++++ b/audiollm/model.py
+@@ -96,8 +96,23 @@ class SpeechLLM(nn.Module):
+         if getattr(self.llm.config, "tie_word_embeddings", False) and output is not None:
+             output.weight = embedding.weight
+ 
++    @staticmethod
++    def _umask_permissions(lora_dir):
++        """
++        safetensors' Rust writer creates adapter_model.safetensors with mode 0600 regardless of the process umask, and on
++        a POSIX-ACL directory that zeroes the ACL mask, so teammates (group/ACL users) cannot read the checkpoint.
++        Reset every saved LoRA file to the mode a normal open() would give: 0o666 & ~umask.
++        """
++        umask = os.umask(0)
++        os.umask(umask)
++        for name in os.listdir(lora_dir):
++            path = os.path.join(lora_dir, name)
++            if os.path.isfile(path):
++                os.chmod(path, 0o666 & ~umask)
++
+     def save(self, run_dir):
+         self.llm.save_pretrained(os.path.join(run_dir, "lora"))
++        self._umask_permissions(os.path.join(run_dir, "lora"))
+         torch.save(self.projector.state_dict(), os.path.join(run_dir, "proj.pt"))
+         if any(p.requires_grad for p in self.compressor.parameters()):
+             torch.save(self.compressor.state_dict(), os.path.join(run_dir, "compressor.pt"))
+diff --git a/tests/test_manifest_and_checkpoints.py b/tests/test_manifest_and_checkpoints.py
+index 09c8d08..b316339 100644
+--- a/tests/test_manifest_and_checkpoints.py
++++ b/tests/test_manifest_and_checkpoints.py
+@@ -98,6 +98,25 @@ class ManifestAndCheckpointTests(unittest.TestCase):
+         self.assertEqual(cfg["MVN_PATH"], "data/manifests/mvn_en_full_n2000.pt")
+         self.assertTrue(cfg["SAVE_EPOCH_CHECKPOINTS"])
+ 
++    def test_saved_lora_files_follow_umask(self):
++        """safetensors writes 0600; SpeechLLM.save must reset LoRA files so teammates can read checkpoints."""
++        import os
++        from safetensors.torch import save_file
++        from audiollm.model import SpeechLLM
++
++        with tempfile.TemporaryDirectory() as tmp:
++            lora = Path(tmp) / "lora"
++            lora.mkdir()
++            save_file({"w": torch.zeros(2)}, str(lora / "adapter_model.safetensors"))
++            (lora / "adapter_config.json").write_text("{}")
++            old = os.umask(0o022)
++            try:
++                SpeechLLM._umask_permissions(str(lora))
++            finally:
++                os.umask(old)
++            for name in ("adapter_model.safetensors", "adapter_config.json"):
++                self.assertEqual((lora / name).stat().st_mode & 0o777, 0o644, name)
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+-- 
+2.56.1
+

@@ -2,7 +2,7 @@
 # PROVISIONAL Khối 2 checks on an intermediate no-merge checkpoint (epoch_2) while the 4-ep baseline is still training.
 # Writes to results/provisional_<label>/provisional.jsonl, NEVER to master_results.jsonl: these numbers are for
 # early signal / pipeline validation only. Final Level 0 runs on epoch_4 via scripts/run_khoi2_after_baseline.sh.
-#   scripts/run_khoi2_provisional_ep2.sh <ckpt_dir> <label>
+#   scripts/run_khoi2_provisional.sh <ckpt_dir> <label>   (SKIP_BENCH=1 to skip the efficiency bench)
 set -euo pipefail
 CKPT="$1"; LABEL="$2"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -29,6 +29,7 @@ for R in 0.75 0.50; do
      --compare_against "$RD/$BASE" "$RD/P_${LABEL}_uniform_mean_R${R}" "$RD/P_${LABEL}_silence_first_R${R}"
 done
 echo "=== provisional Level 0 done -> $RD/provisional.jsonl ==="
+if [[ "${SKIP_BENCH:-0}" == 1 ]]; then exit 0; fi
 "$P" scripts/bench_efficiency.py --run_dir "$CKPT" --out_dir "/home/shared/audiollm/results/efficiency/${LABEL}_contended" \
   --note "PROVISIONAL: ${LABEL}, GPU shared with the 4-ep baseline training (timings contended; cache/VRAM valid)"
 echo "=== provisional efficiency bench done ==="
