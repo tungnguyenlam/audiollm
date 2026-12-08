@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Evaluate Khối 2 Level 1 runs as they finish (Experiment Contract item 6: eval_and_bootstrap.py -> master JSONL).
-#   scripts/eval_khoi2_level1.sh configs/level1_<arm>_r050_4ep_seed0.json [more configs...]
+# Evaluate token-compression Level 1 runs as they finish (Experiment Contract item 6: eval_and_bootstrap.py -> master JSONL).
+#   scripts/eval_compression_level1.sh configs/level1_<arm>_r050_4ep_seed0.json [more configs...]
 # Polls every 10 min. A run is ready when runs/*_<RUN_NAME>/epoch_<EPOCHS>/summary.json exists and no train.py for
 # that config is alive. Each ready run is evaluated once on its final epoch (same checkpoint rule as the no-merge
 # baseline, which is evaluated at epoch_4), tagged L1_<RUN_NAME>, and compared (paired bootstrap + TOST) against the

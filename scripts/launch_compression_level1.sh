@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Queue Khối 2 Level 1 runs on the shared GPU: waits until no other train.py is running, then launches each config
+# Queue token-compression Level 1 runs on the shared GPU: waits until no other train.py is running, then launches each config
 # in turn inside a detached tmux session in its own systemd scope (AGENTS.md "Long-running jobs").
-#   scripts/launch_khoi2_level1.sh configs/level1_info_if_r050_4ep_seed0.json [more configs...]
+#   scripts/launch_compression_level1.sh configs/level1_info_if_r050_4ep_seed0.json [more configs...]
 # Run this launcher itself inside tmux (it blocks while waiting). It only starts a run once the GPU is free of other
-# train.py processes, so it never runs two trainings at once. `touch results/khoi2_queue.STOP` (shared repo)
+# train.py processes, so it never runs two trainings at once. `touch results/compression_queue.STOP` (shared repo)
 # stops it cleanly before the next launch; a run that has already started keeps going.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 REPO="$(pwd)"
-STOP_FILE="${STOP_FILE:-/home/shared/audiollm/results/khoi2_queue.STOP}"  # touch it to stop before the next launch
+STOP_FILE="${STOP_FILE:-/home/shared/audiollm/results/compression_queue.STOP}"  # touch it to stop before the next launch
 for CFG in "$@"; do
   NAME="$(basename "$CFG" .json)"
   while pgrep -f "python.* train.py" >/dev/null; do sleep 300; done

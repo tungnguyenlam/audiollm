@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Khối 2 Level 0 (0+): training-free info-IF sweep on a trained no-merge checkpoint. silence_first and random_adjacent
+# Token-compression Level 0 (0+): training-free info-IF sweep on a trained no-merge checkpoint. silence_first and random_adjacent
 # are already covered by scripts/run_level0_sweep.sh; run that first so the no_merge / uniform_mean / silence_first
 # tags exist for the paired bootstrap + TOST comparisons.
-#   scripts/run_khoi2_level0_infoif.sh <baseline_run_dir> [extra eval_and_bootstrap.py args...]
+#   scripts/run_compression_level0_infoif.sh <baseline_run_dir> [extra eval_and_bootstrap.py args...]
 # s_floor and the predictor path are read from the calibration JSON (never hand-copied).
 set -euo pipefail
 RUN_DIR="$1"; shift; EXTRA_ARGS=("$@")

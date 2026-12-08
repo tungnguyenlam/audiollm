@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# PROVISIONAL Khối 2 checks on an intermediate no-merge checkpoint (epoch_2) while the 4-ep baseline is still training.
+# PROVISIONAL token-compression checks on an intermediate no-merge checkpoint (epoch_2) while the 4-ep baseline is still training.
 # Writes to results/provisional_<label>/provisional.jsonl, NEVER to master_results.jsonl: these numbers are for
-# early signal / pipeline validation only. Final Level 0 runs on epoch_4 via scripts/run_khoi2_after_baseline.sh.
-#   scripts/run_khoi2_provisional.sh <ckpt_dir> <label>   (SKIP_BENCH=1 to skip the efficiency bench)
+# early signal / pipeline validation only. Final Level 0 runs on epoch_4 via scripts/run_compression_after_baseline.sh.
+#   scripts/run_compression_provisional.sh <ckpt_dir> <label>   (SKIP_BENCH=1 to skip the efficiency bench)
 set -euo pipefail
 CKPT="$1"; LABEL="$2"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."

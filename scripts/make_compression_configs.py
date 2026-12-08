@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Generate Khối 2 Level 1 training configs (silence_first, random_adjacent, info_if x R x seed) from the no-merge
+Generate token-compression Level 1 training configs (silence_first, random_adjacent, info_if x R x seed) from the no-merge
 baseline config, changing ONLY the compressor keys, RUN_NAME and SEED. Thresholds are read from the calibration JSON
 (never hand-copied), so every arm shares the baseline's manifest + SHA-256, sample order (SHUFFLE_SEED_OFFSET), optimizer,
 LR schedule and epoch budget (Experiment Contract item 5).
 
 Usage:
-    .venv/bin/python scripts/make_khoi2_configs.py                       # base = configs/en_base_4ep_12.5hz.json
-    .venv/bin/python scripts/make_khoi2_configs.py --base configs/level1_template.json --tag 1ep
+    .venv/bin/python scripts/make_compression_configs.py                       # base = configs/en_base_4ep_12.5hz.json
+    .venv/bin/python scripts/make_compression_configs.py --base configs/level1_template.json --tag 1ep
 """
 import argparse
 import hashlib

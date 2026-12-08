@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Khối 2 end-to-end GPU queue (2026-12-08), run once inside its own systemd scope + tmux. Every step runs back to back
-# on the shared GPU, so it never idles and no two Khối 2 jobs contend:
+# Token-compression end-to-end GPU queue (2026-12-08), run once inside its own systemd scope + tmux. Every step runs back to back
+# on the shared GPU, so it never idles and no two token-compression jobs contend:
 #   0. wait for the running idle efficiency bench (tmux socket quy_bench) to finish
 #   1. train the causal Conv1D Mel predictor (same 120 h / 2 epochs / batch 32 / seed 0 as the GRU)
 #   2. publish it to data/models/mel_predictor_conv_h120_seed0/
@@ -73,7 +73,7 @@ EOF
 fi
 if ((CONV_OK)); then
   log "4. regenerating info_if Level 1 configs with the conv predictor"
-  "$P" scripts/make_khoi2_configs.py --arms info_if || log "config regeneration FAILED (info_if configs keep the GRU)"
+  "$P" scripts/make_compression_configs.py --arms info_if || log "config regeneration FAILED (info_if configs keep the GRU)"
 else
   log "conv predictor steps FAILED: info-IF stays on the GRU predictor"
 fi
@@ -93,12 +93,12 @@ if ((CONV_OK)); then
 fi
 
 log "7. final Level 0 on epoch_4 -> master_results.jsonl"
-SKIP_BENCH=1 scripts/run_khoi2_after_baseline.sh "$EP4" en_base_4ep_s0_ep4 20261207-155653_en_base_4ep_12.5hz_seed0 \
+SKIP_BENCH=1 scripts/run_compression_after_baseline.sh "$EP4" en_base_4ep_s0_ep4 20261207-155653_en_base_4ep_12.5hz_seed0 \
   || log "Level 0 FAILED (see above)"
 
 log "8. Level 1 queue (4 epochs; R=0.50 then R=0.75)"
-scripts/launch_khoi2_level1.sh \
+scripts/launch_compression_level1.sh \
   configs/level1_silence_first_r050_4ep_seed0.json configs/level1_info_if_r050_4ep_seed0.json \
   configs/level1_random_adjacent_r050_4ep_seed0.json configs/level1_silence_first_r075_4ep_seed0.json \
   configs/level1_info_if_r075_4ep_seed0.json configs/level1_random_adjacent_r075_4ep_seed0.json
-log "pipeline done: all Level 1 runs launched (scripts/eval_khoi2_level1.sh evaluates them as they finish)"
+log "pipeline done: all Level 1 runs launched (scripts/eval_compression_level1.sh evaluates them as they finish)"

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Khối 2 final Level 0 + efficiency, armed to start as soon as the 4-ep no-merge baseline has finished.
-#   scripts/run_khoi2_after_baseline.sh <ckpt_dir> <label> <train_run_id>
+# Token-compression final Level 0 + efficiency, armed to start as soon as the 4-ep no-merge baseline has finished.
+#   scripts/run_compression_after_baseline.sh <ckpt_dir> <label> <train_run_id>
 # 1. waits until no `train.py` process for <train_run_id> is alive AND <ckpt_dir>/lora/adapter_model.safetensors is
 #    readable (Tùng's checkpoints are saved 0600; it polls until he fixes the permission);
 # 2. runs the efficiency benchmark FIRST (idle-GPU timings; GPU busy % is recorded in --note; SKIP_BENCH=1 skips);
-# 3. runs Level 0 for the Khối 2 arms (no_merge + uniform_mean as comparison anchors, silence_first,
+# 3. runs Level 0 for the token-compression arms (no_merge + uniform_mean as comparison anchors, silence_first,
 #    random_adjacent, info_if) at R in {0.93, 0.87, 0.75, 0.50} into results/master_results.jsonl.
 #    Tags follow scripts/run_level0_sweep.sh (L0_<label>_<arm>_R<R>_s<seed>) and a tag whose summary.json already
 #    exists is skipped, so nothing is evaluated or appended twice if a teammate ran it first. If the calibration JSON
@@ -65,4 +65,4 @@ for R in 0.50 0.75 0.87 0.93; do
        --compare_against "$RD/$BASE" "$RD/$UNI" "$RD/$SIL" "$RD/${T}_info_if_R${R}_s${SEED}"
   fi
 done
-echo "[$(date -Is)] Khối 2 Level 0 done -> $MASTER"
+echo "[$(date -Is)] token-compression Level 0 done -> $MASTER"

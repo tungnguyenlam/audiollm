@@ -440,8 +440,8 @@ class CompressorExtendedTests(unittest.TestCase):
             self.assertEqual(resolved["COMPRESS_RETENTION"], 0.5)
 
 
-class TestKhoi2Refinements(unittest.TestCase):
-    """Khối 2 (Quý): info-IF water-filling cap and vectorised random-adjacent hashing."""
+class TestCompressorRefinements(unittest.TestCase):
+    """Token compression (Quý): info-IF water-filling cap and vectorised random-adjacent hashing."""
 
     def test_info_if_alpha_cap_and_two_output_fanout(self):
         from audiollm.compressors.info_if import water_fill_alpha
@@ -468,7 +468,7 @@ class TestKhoi2Refinements(unittest.TestCase):
             self.assertGreaterEqual(int(touches.min()), 1)
 
     @unittest.skipUnless(torch.cuda.is_available(), "GPU-only: MIOpen/cuDNN kernels are where batch variance appears")
-    def test_khoi2_gpu_batch_invariance(self):
+    def test_compression_gpu_batch_invariance(self):
         dev = "cuda"
         lengths_list = [37, 120, 5, 1, 2, 250, 64, 90]
         h, lengths, aux = _make_batch(lengths_list, hidden_size=64)

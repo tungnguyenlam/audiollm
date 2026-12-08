@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-RQ3 "Efficiency thật" benchmark (Khối 2): merge overhead, prefill latency, peak VRAM, KV/cache size and end-to-end
+RQ3 real-efficiency benchmark (token compression): merge overhead, prefill latency, peak VRAM, KV/cache size and end-to-end
 RTF of each compressor arm on long (60-120 s) audio built by concatenating consecutive LibriSpeech test-clean
 utterances of the same speaker.
 

@@ -1,9 +1,9 @@
-# Khối 2 provisional results (2026-12-08, intermediate checkpoints)
+# Token-compression provisional results (2026-12-08, intermediate checkpoints)
 
 PROVISIONAL: these numbers come from intermediate no-merge checkpoints (epoch_2, epoch_3) of
 `20261207-155653_en_base_4ep_12.5hz_seed0`, while that run was still training. They are written only to
 `results/provisional_<ep>/provisional.jsonl`, never to `master_results.jsonl`. The final Level 0 sweep on epoch_4
-(full test sets, master JSONL) is armed in `scripts/run_khoi2_after_baseline.sh`.
+(full test sets, master JSONL) is armed in `scripts/run_compression_after_baseline.sh`.
 
 ## Level 0 (training-free), epoch_2
 

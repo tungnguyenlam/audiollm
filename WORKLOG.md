@@ -46,3 +46,28 @@ Earlier months: `docs/worklog_archive/YYYY-MM.md`.
   under 100 ms. Proposal: switch to a causal Conv1D predictor (decision pending).
 - Armed: scope quy-final-l0 (`scripts/run_khoi2_after_baseline.sh`) runs the idle bench and the full Level 0 into master_results.jsonl
   once the baseline exits and epoch_4 is readable. Report: /home/shared/audiollm-quy/report/khoi2/provisional_results.md
+
+## 2026-12-09 - Khối 2 (Quý): Conv1D predictor, final Level 0 on baseline epoch_4, Level 1 queue started
+- Conv1D causal Mel predictor (1.53M params, RF 125 frames; dilated convs as shifted GEMMs because MIOpen dilated
+  conv1d is ~500 ms/layer): 120 h / 2 ep, calib val NLL -3.46; s_floor -46.97 (GRU -45.70) on calibration_512 only,
+  theta_sil unchanged. Promoted in calibration_thresholds.json (GRU kept as *_gru; backup .pre_conv_20261208.json).
+- Predictor cost per 110 s clip (idle GPU): conv fp64 116 ms / fp32 18 ms; GRU fp64 1223 ms. Idle bench epoch_4
+  (results/efficiency/en_base_4ep_s0_ep4_idle*): prefill 77.8 ms -> -17.8% (R .75) / -34% (R .5); info-IF merge
+  105 ms (conv fp64) vs 1077 ms (GRU), so info-IF is a net prefill LOSS unless the predictor runs in fp32.
+- Final Level 0, epoch_4, full test-clean/test-other WER (master_results.jsonl, tags L0_en_base_4ep_s0_ep4_*):
+  no_merge 7.85/22.48. R .93/.87/.75/.50:
+  uniform 12.47/29.22, 16.16/34.41, 22.72/43.63, 57.39/73.57
+  silence_first 9.58/23.96, 12.40/26.83, 19.56/36.11, 52.61/66.66  (best at every R, sig. vs uniform)
+  random_adj 13.92/30.38, 20.52/36.89, 35.47/51.40, 69.95/77.98
+  info_if(conv) 12.81/28.67, 16.42/31.54, 26.36/41.05, 63.24/72.62; info_if_gru 11.94/28.42 ... 61.81/72.00
+  -> info-IF beats uniform on test-other at R<=.87 but not on clean; GRU slightly better than conv (sig. on clean).
+- Level 1 queue launched 23:20 (scripts/launch_khoi2_level1.sh): silence_first r050 first (217,708 steps,
+  ~0.27 s/step, ETA ~15:45 Dec 9), then info_if r050, random_adj r050, the three r075. Stop: touch
+  results/khoi2_queue.STOP. Open: fp32 vs fp64 predictor for info_if Level 1 (fp64 ~+0.27 s/step).
+
+## 2026-12-09 - Rename "khoi2" to English names; branch quy/token-compression published
+- Branch quy/khoi2-compressors renamed to quy/token-compression and pushed to origin (no rebase: master_results.jsonl
+  rows record these commit hashes). Files: scripts/*_khoi2_* -> *_compression_*, report/khoi2/ -> report/compression/
+  (refs_compression.bib), TestKhoi2Refinements -> TestCompressorRefinements. "Khối 2" in comments -> "token compression".
+- Level 1 queue stop file is now results/compression_queue.STOP; results/khoi2_queue.STOP is a symlink to it, so
+  `touch results/compression_queue.STOP` also stops the queue already running with the old script.
