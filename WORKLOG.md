@@ -47,6 +47,13 @@ Earlier months: `docs/worklog_archive/YYYY-MM.md`.
 - Armed: scope quy-final-l0 (`scripts/run_khoi2_after_baseline.sh`) runs the idle bench and the full Level 0 into master_results.jsonl
   once the baseline exits and epoch_4 is readable. Report: /home/shared/audiollm-quy/report/khoi2/provisional_results.md
 
+## 2026-12-08 - Retry transient audio read errors and resume baseline from step 182000
+
+- `20261207-155653_en_base_4ep_12.5hz_seed0` failed at step 182700/217708 (epoch 3.36, 13:09:32) with `soundfile.LibsndfileError: Error opening 'data/asr_corpora/gigaspeech_m/train/audio/YOU0000009839_S0000008.flac': System error.` in DataLoader worker 4 (`audiollm/features.py:extract_log_mel_spectrogram`).
+- Root cause: transient OS/memory-pressure open error (job scope peaked at 47.3G RAM + 49.9G swap during concurrent runs); the `.flac` file itself reads cleanly (`74400` samples @ 16 kHz) and had already passed 3 full epochs.
+- Fix: added `read_audio_waveform()` in `audiollm/features.py` (used by `extract_log_mel_spectrogram` and `LogMelFeaturizer.load_waveform`) to catch `(sf.LibsndfileError, OSError)`, run `gc.collect()`, and retry up to 6x with exponential backoff (`0.25s -> 4.0s`), raising a clean `RuntimeError` if exhausted (also avoiding PyTorch `ExceptionWrapper`'s `LibsndfileError` `<exception str() failed>`).
+- Resumed `runs/20261207-155653_en_base_4ep_12.5hz_seed0` from checkpoint step 182000 (epoch 4 batch 37435, best dev-clean WER 10.55 @ 180000) in `tmux -L en_base_4ep` (`en-base-4ep-resume2-tmux.scope`, verified non-`t3code` cgroup, `TMPDIR=/tmp`, 95% GPU, step 182050 bit-identical `loss 0.2747`, `gnorm 2.13`).
+
 ## 2026-12-09 - Khối 2 (Quý): Conv1D predictor, final Level 0 on baseline epoch_4, Level 1 queue started
 - Conv1D causal Mel predictor (1.53M params, RF 125 frames; dilated convs as shifted GEMMs because MIOpen dilated
   conv1d is ~500 ms/layer): 120 h / 2 ep, calib val NLL -3.46; s_floor -46.97 (GRU -45.70) on calibration_512 only,

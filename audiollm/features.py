@@ -4,7 +4,10 @@ Featurizer: waveform -> MVN-normalised frame-level features (num_frames, feature
 Features stay at the full frame rate; grouping frames into tokens is the projector's job (audiollm/projectors/).
 """
 import functools
+import gc
 import random
+import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -69,11 +72,34 @@ def log_mel_from_waveform(waveform):
     return log_mel
 
 
+def read_audio_waveform(audio_filepath, max_retries=6, retry_delay=0.25):
+    """Load an SR mono float32 waveform, retrying transient libsndfile/OS read errors."""
+    last_error = None
+    for attempt in range(max_retries):
+        try:
+            waveform, sample_rate = sf.read(audio_filepath, dtype="float32")
+            assert sample_rate == C.SR, f"Expected sample rate {C.SR}, but got {sample_rate} for {audio_filepath}"
+            return waveform
+        except (sf.LibsndfileError, OSError) as err:
+            last_error = err
+            if attempt + 1 < max_retries:
+                delay = retry_delay * (2 ** attempt)
+                print(
+                    f"[warn] audio read failed for {audio_filepath} ({err}); "
+                    f"retrying in {delay:.2f}s ({attempt + 1}/{max_retries - 1})",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                gc.collect()
+                time.sleep(delay)
+    raise RuntimeError(
+        f"Failed to read audio file {audio_filepath} after {max_retries} attempts: {last_error}"
+    ) from last_error
+
+
 def extract_log_mel_spectrogram(audio_filepath):
     """Load an SR audio file -> (num_frames, N_MELS) log mel-spectrogram."""
-    waveform, sample_rate = sf.read(audio_filepath, dtype="float32")
-    assert sample_rate == C.SR, f"Expected sample rate {C.SR}, but got {sample_rate} for {audio_filepath}"
-    return log_mel_from_waveform(waveform)
+    return log_mel_from_waveform(read_audio_waveform(audio_filepath))
 
 
 def mvn_split():
@@ -146,9 +172,7 @@ class LogMelFeaturizer:
 
     @staticmethod
     def load_waveform(audio_filepath):
-        waveform, sample_rate = sf.read(audio_filepath, dtype="float32")
-        assert sample_rate == C.SR, f"Expected sample rate {C.SR}, but got {sample_rate} for {audio_filepath}"
-        return waveform
+        return read_audio_waveform(audio_filepath)
 
     def __call__(self, audio_filepath):
         """(num_frames, feature_dim) normalised features of one audio file."""
