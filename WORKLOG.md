@@ -32,3 +32,17 @@ Earlier months: `docs/worklog_archive/YYYY-MM.md`.
 - Generated Level 1 configs (clone of 4ep baseline, only compressor keys differ) + `scripts/launch_khoi2_level1.sh`, `run_khoi2_level0_infoif.sh`, `bench_efficiency.py`; smoke-tested. Nothing launched.
 - Blockers: (1) `runs/*/lora/adapter_model.safetensors` mode 0600 / ACL mask --- -> unreadable to zalo, blocks Level 0 + benchmark; (2) level1_template (1ep, LR 1e-4) != 4ep no-merge baseline -> epoch budget for Level 1 needs a team decision (4ep x 6 runs ~ 5 GPU-days).
 - Predictor training slowed the baseline from ~0.37 to ~0.57 s/step for ~40 min.
+
+## 2026-12-08 - Khối 2 (Quý): provisional Level 0 on epoch 2/3, efficiency bench, predictor-cost finding
+
+- Checkpoint permissions: safetensors writes LoRA files as 0600 whatever the umask. The fix in `SpeechLLM.save` is on
+  branch quy/khoi2-compressors (0657dd5); Tùng applied it. The running baseline still has the old code, so epoch_4 needs `chmod 664`.
+- Provisional Level 0 (training-free, 200 utts/set, results/provisional_ep{2,3}/, NOT master), epoch_3 WER clean/other:
+  no-merge 9.3/26.6. R=.75: uniform 24.1/47.6, silence_first 21.2/39.0, random_adj 39.4/52.9, info_if 26.5/44.8.
+  R=.50: uniform 60.8/76.8, silence_first 55.9/71.6, random_adj 71.8/79.4, info_if 63.7/75.1.
+  silence_first < uniform everywhere (sig); info_if is not better than uniform on clean and is worse than silence_first everywhere.
+- Efficiency (epoch_2, GPU shared with training, so the timings are not reportable): LFM2 cache 14.3/10.7/7.2 MB at R=1/.75/.5.
+  The info-IF GRU predictor takes 2.5 s per 110 s clip (fp64 GPU), 1.2 s (fp32) and 0.4 s (CPU fp32), against a prefill
+  under 100 ms. Proposal: switch to a causal Conv1D predictor (decision pending).
+- Armed: scope quy-final-l0 (`scripts/run_khoi2_after_baseline.sh`) runs the idle bench and the full Level 0 into master_results.jsonl
+  once the baseline exits and epoch_4 is readable. Report: /home/shared/audiollm-quy/report/khoi2/provisional_results.md
