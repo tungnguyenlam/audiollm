@@ -23,9 +23,12 @@ LANG = "en"                  # transcript language for train targets & val/test 
 DATA = "data/LibriSpeech"    # Path to dataset directory
 ASR_CORPORA = "data/asr_corpora"  # unpacked non-LibriSpeech corpora (unpack_parquet_asr_corpora.py), addressed as "<corpus>/<split>"
 TRAIN_SPLIT = "train-clean-100+train-clean-360+ami_ihm/train+fleurs_en/train"  # Training split(s), "+"-joined: LibriSpeech names or "<corpus>/<split>" (100+360 h read speech, ~80 h AMI meetings, ~7 h FLEURS); "train-clean-100" = pre-2026-10-27 runs. "<split>*K" repeats a split K times per epoch (fractional K adds a seeded random subset), e.g. "fleurs_en/train*6"
+TRAIN_MANIFEST = ""          # path to locked JSONL manifest; when non-empty, load_train_items() reads it directly instead of re-scanning TRAIN_SPLIT
+TRAIN_MANIFEST_SHA256 = ""   # expected SHA-256 hex digest of TRAIN_MANIFEST; verified before training starts (raises ValueError on mismatch)
 REPLAY_SPLIT = ""          # English training catalog cycled without replacement across Vietnamese epochs
 REPLAY_FRACTION = 0.2      # Fraction of training utterances from REPLAY_SPLIT
 MVN_SPLIT = ""               # split spec whose cached MVN stats normalise the mel features; "" = TRAIN_SPLIT without "*K" weights (INIT_FROM runs inherit the init run's)
+MVN_PATH = ""                # explicit path to locked mvn.pt; when non-empty, compute_or_load_mvn_stats() loads it directly
 INIT_FROM = ""               # run dir to initialise LoRA + projector weights from (fresh optimizer, warmup and schedule), e.g. runs/20261027-150147_mix544h_conv_stack8; "" = fresh init
 INIT_PROJ_FROM = ""          # run dir to initialise only the projector from (fresh LoRA), e.g. a 230M run's projector into a 350M run (same hidden size); "" = off
 MIN_TRAIN_SEC = 1.0          # drop shorter train utts (mostly AMI back-channels like "yeah", "mm-hmm")
@@ -113,6 +116,16 @@ MERGE = "none"               # adjacent merging of the projector's audio tokens 
 MERGE_TAU = 0.85             # MERGE="affinity"/"uniform_matched": cosine-similarity threshold; higher keeps more tokens
 MERGE_WINDOW = 1             # MERGE="affinity"/"uniform_matched": lookback ω within the current group (1 = A-ToMe-style adjacent merging)
 MERGE_RATIO = 0.5            # MERGE="uniform": fraction of audio tokens kept per utterance
+COMPRESSOR = "none"          # token compressor after projector (audiollm/compressors/): "none" | "uniform_mean" | "random_adjacent" | "silence_first" | "affinity_cos" | "affinity_l2" | "info_if" | "cif"
+COMPRESS_RETENTION = 1.0     # target per-utterance token retention R in (0, 1]; M_i = max(1, int(R * N_i))
+COMPRESS_MAX_SPAN = 8        # affinity_cos / affinity_l2 max merged span length L_max
+COMPRESS_THETA_SIL = -1.0    # silence_first MVN-mel energy threshold below which tokens are treated as silence
+COMPRESS_S_FLOOR = 0.0       # info_if surprisal floor subtracted before clamping to eps
+COMPRESS_MEL_PREDICTOR = ""  # path to frozen CausalMelPredictor checkpoint (.pt) for info_if
+COMPRESS_CIF_HIDDEN = 128    # hidden channels for CIF Conv1d boundary predictor
+COMPRESS_CIF_LAMBDA = 1.0    # quantity loss weight for CIF compressor
+COMPRESS_CIF_SCALE = True    # CIF exact-budget scaling (True) vs natural floor-firing (False)
+COMPRESS_LR_MULT = 2.5       # trainable compressor lr = LR * COMPRESS_LR_MULT
 PROJ_ONLY_STEPS = 0          # optimizer steps with LoRA frozen (only the projector trains) before LoRA joins with its own WARMUP_STEPS warmup
 OPTIMIZER = "adamw"          # "adamw" (all trainable params) | "muon" (torch.optim.Muon on every trainable 2D linear weight = LoRA A/B + projector weight; no AdamW anywhere, so the projector bias is frozen at init; the LLM's depthwise conv is frozen either way)
 MUON_ADJUST_LR = "match_rms_adamw"  # Muon per-matrix lr scaling: "match_rms_adamw" (update RMS ~ AdamW's, so LR/WEIGHT_DECAY transfer from AdamW) | "original" (Keller Jordan's sqrt(max(1, A/B)); wants LR ~ 0.02)
@@ -135,6 +148,7 @@ NUM_WORKERS = 8              # Number of DataLoader worker processes
 LOG_N_EXAMPLES = 2           # Number of (ref, hyp) examples printed after each validation pass
 PLOT_EVERY = 100             # Re-draw runs/<id>/plots.png (+ runs/INDEX.md) every N optimizer steps and after each val
 CHECKPOINT_EVERY = 0         # >0: every N optimizer steps, save a resumable checkpoint (LoRA + projector + optimizer + LR schedule + data position + RNG) to runs/<id>/checkpoint/, replacing the previous one; continue with `train.py --resume runs/<id>`. Retained after the run finishes
+SAVE_EPOCH_CHECKPOINTS = False  # when True, save weights (LoRA + projector) + mvn.pt + config.json + lightweight summary into runs/<id>/epoch_<e>/ at the end of every completed epoch (1-indexed)
 HUB_REPO = "auto"            # public per-run Hub backup: auto = authenticated account/audiollm-<run_id>; user/prefix = user/prefix-<run_id>; empty = off; enables 500-step checkpoints if unset
 BENCHMARK_SETS = "all"       # After training + test eval, run benchmark.py with the in-memory model: "all" (7 Open ASR sets + local fleurs_en/edacc test sets), "openasr", "vi" (local Vietnamese test sets), comma list (e.g. "librispeech_clean,ami") or "none"
 
@@ -209,6 +223,7 @@ def read_constant_comments():
 
 def build_arg_parser():
     """One flag per config constant (lower-cased name), plus run-control flags."""
+    from audiollm.compressors import COMPRESSORS
     from audiollm.projectors import PROJECTORS
 
     parser = argparse.ArgumentParser(
@@ -248,6 +263,8 @@ def build_arg_parser():
             kwargs["choices"] = LANGS
         elif key == "PROJECTOR":
             kwargs["choices"] = list(PROJECTORS)
+        elif key == "COMPRESSOR":
+            kwargs["choices"] = list(COMPRESSORS)
         else:
             kwargs["type"] = type(default)
         hparam_group.add_argument("--" + key.lower(), **kwargs)

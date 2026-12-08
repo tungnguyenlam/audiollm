@@ -24,17 +24,19 @@ grep -n -i 'projector' WORKLOG.md docs/worklog_archive/*.md | tail   # older his
 ## Long-running jobs
 
 - Always fire training and long benchmark runs inside a detached `tmux` session, and start it with
-  `systemd-run --user --scope` so the tmux server gets its own scope:
+  `systemd-run --user --scope` and `TMPDIR=/tmp TMUX_TMPDIR=/tmp` so the tmux server gets its own scope
+  and does not inherit an ephemeral agent `TMPDIR` (which gets deleted when the agent session exits):
   ```bash
-  systemd-run --user --scope --unit=<name> --collect \
-    tmux -L <socket> new-session -d -s <session_name> "bash -c 'cd <repo> && source .venv/bin/activate && python train.py ...'"
+  env TMPDIR=/tmp TMUX_TMPDIR=/tmp systemd-run --user --scope --unit=<name> --collect \
+    tmux -L <socket> new-session -d -s <session_name> "bash -c 'export TMPDIR=/tmp TMUX_TMPDIR=/tmp; cd <repo> && source .venv/bin/activate && python train.py ...'"
   ```
 - The login shell is fish: without `bash -c`, `source .venv/bin/activate` fails and the session exits silently. Use a dedicated
   `-L <socket>`, because otherwise the session joins an already-running tmux server in some other scope.
-- **Rationale:** agent tool processes run inside transient systemd scopes (`t3code-*.scope`), and the whole
-  scope is killed when the agent session ends. A plain `tmux new-session` run from the agent shell starts the
-  tmux server *inside* that scope, so the job still dies. This killed the Stage C merge sweep on 2026-11-07.
-  Check with `cat /proc/<tmux-server-pid>/cgroup`: it must not show `t3code-*`.
+- **Rationale:** agent tool processes run inside transient systemd scopes (`t3code-*.scope`) and set an ephemeral
+  `TMPDIR` (e.g., `~/.t3/userdata/antigravity-tmp/.../run-*`) that is deleted when the agent scope exits. A plain
+  `tmux new-session` dies with the scope (killed Stage C merge sweep on 2026-11-07), and inheriting the ephemeral
+  `TMPDIR` causes `FileNotFoundError` when the agent session ends (killed `en_base_4ep` at step 4950 on 2026-12-07).
+  Check with `cat /proc/<tmux-server-pid>/cgroup` (must not show `t3code-*`) and `tr '\0' '\n' < /proc/<train-pid>/environ | grep TMPDIR` (must be `/tmp`).
 
 ## Repository
 
