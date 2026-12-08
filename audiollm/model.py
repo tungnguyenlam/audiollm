@@ -96,8 +96,23 @@ class SpeechLLM(nn.Module):
         if getattr(self.llm.config, "tie_word_embeddings", False) and output is not None:
             output.weight = embedding.weight
 
+    @staticmethod
+    def _umask_permissions(lora_dir):
+        """
+        safetensors' Rust writer creates adapter_model.safetensors with mode 0600 regardless of the process umask, and on
+        a POSIX-ACL directory that zeroes the ACL mask, so teammates (group/ACL users) cannot read the checkpoint.
+        Reset every saved LoRA file to the mode a normal open() would give: 0o666 & ~umask.
+        """
+        umask = os.umask(0)
+        os.umask(umask)
+        for name in os.listdir(lora_dir):
+            path = os.path.join(lora_dir, name)
+            if os.path.isfile(path):
+                os.chmod(path, 0o666 & ~umask)
+
     def save(self, run_dir):
         self.llm.save_pretrained(os.path.join(run_dir, "lora"))
+        self._umask_permissions(os.path.join(run_dir, "lora"))
         torch.save(self.projector.state_dict(), os.path.join(run_dir, "proj.pt"))
         if any(p.requires_grad for p in self.compressor.parameters()):
             torch.save(self.compressor.state_dict(), os.path.join(run_dir, "compressor.pt"))

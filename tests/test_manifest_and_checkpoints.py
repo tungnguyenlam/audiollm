@@ -98,6 +98,25 @@ class ManifestAndCheckpointTests(unittest.TestCase):
         self.assertEqual(cfg["MVN_PATH"], "data/manifests/mvn_en_full_n2000.pt")
         self.assertTrue(cfg["SAVE_EPOCH_CHECKPOINTS"])
 
+    def test_saved_lora_files_follow_umask(self):
+        """safetensors writes 0600; SpeechLLM.save must reset LoRA files so teammates can read checkpoints."""
+        import os
+        from safetensors.torch import save_file
+        from audiollm.model import SpeechLLM
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lora = Path(tmp) / "lora"
+            lora.mkdir()
+            save_file({"w": torch.zeros(2)}, str(lora / "adapter_model.safetensors"))
+            (lora / "adapter_config.json").write_text("{}")
+            old = os.umask(0o022)
+            try:
+                SpeechLLM._umask_permissions(str(lora))
+            finally:
+                os.umask(old)
+            for name in ("adapter_model.safetensors", "adapter_config.json"):
+                self.assertEqual((lora / name).stat().st_mode & 0o777, 0o644, name)
+
 
 if __name__ == "__main__":
     unittest.main()
