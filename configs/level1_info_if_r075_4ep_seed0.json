@@ -63,6 +63,6 @@
   "NOISE_P": 0.0,
   "GAIN_DB": 0.0,
   "CORRECTION_P": 0.0,
-  "COMPRESS_S_FLOOR": -45.701878,
-  "COMPRESS_MEL_PREDICTOR": "data/models/mel_predictor_h120_seed0/predictor.pt"
+  "COMPRESS_S_FLOOR": -46.973238,
+  "COMPRESS_MEL_PREDICTOR": "data/models/mel_predictor_conv_h120_seed0/predictor.pt"
 }
