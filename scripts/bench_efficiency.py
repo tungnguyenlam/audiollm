@@ -130,6 +130,7 @@ def main():
     ap.add_argument("--max_new_tokens", type=int, default=1024, help="decode cap (default config cap 256 truncates 120 s)")
     ap.add_argument("--calibration_json", default="data/manifests/calibration_thresholds.json")
     ap.add_argument("--mel_predictor", default="")
+    ap.add_argument("--predictor_dtype", choices=["float64", "float32"], default="float64")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--note", default="", help="free text recorded with results (e.g. concurrent GPU jobs)")
     ap.add_argument("--out_dir", required=True)
@@ -176,7 +177,7 @@ def main():
     commit = git_commit()
     summary = {"git_commit": commit, "run_dir": str(run_path), "split": args.split, "n_clips": len(clips),
                "clip_secs": [round(c["sec"], 2) for c in clips], "theta_sil": theta_sil, "s_floor": s_floor,
-               "mel_predictor": mel_predictor, "seed": args.seed, "note": args.note,
+               "mel_predictor": mel_predictor, "predictor_dtype": args.predictor_dtype, "seed": args.seed, "note": args.note,
                "device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
                "dtype": str(C.DTYPE), "arms": {}}
 
@@ -187,7 +188,8 @@ def main():
         C.COMPRESSOR, C.COMPRESS_RETENTION = name, r
         C.COMPRESS_THETA_SIL, C.COMPRESS_S_FLOOR, C.COMPRESS_MEL_PREDICTOR = theta_sil, s_floor, mel_predictor
         comp = build_compressor(name, model.llm.config.hidden_size, theta_sil=theta_sil, s_floor=s_floor,
-                                predictor_path=mel_predictor, seed=args.seed, max_span=C.COMPRESS_MAX_SPAN)
+                                predictor_path=mel_predictor, seed=args.seed, max_span=C.COMPRESS_MAX_SPAN,
+                                predictor_dtype=args.predictor_dtype)
         model.compressor = comp.to(C.DEVICE).eval()
         rows = []
         for b in batches:

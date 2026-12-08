@@ -122,6 +122,7 @@ COMPRESS_MAX_SPAN = 8        # affinity_cos / affinity_l2 max merged span length
 COMPRESS_THETA_SIL = -1.0    # silence_first MVN-mel energy threshold below which tokens are treated as silence
 COMPRESS_S_FLOOR = 0.0       # info_if surprisal floor subtracted before clamping to eps
 COMPRESS_MEL_PREDICTOR = ""  # path to frozen CausalMelPredictor checkpoint (.pt) for info_if
+COMPRESS_PREDICTOR_DTYPE = "float64"  # info_if predictor precision: "float64" (exactly batch invariant) | "float32" (~6.5x faster conv predictor; check invariance first)
 COMPRESS_CIF_HIDDEN = 128    # hidden channels for CIF Conv1d boundary predictor
 COMPRESS_CIF_LAMBDA = 1.0    # quantity loss weight for CIF compressor
 COMPRESS_CIF_SCALE = True    # CIF exact-budget scaling (True) vs natural floor-firing (False)

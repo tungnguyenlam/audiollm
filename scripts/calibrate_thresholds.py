@@ -31,10 +31,10 @@ DEFAULT_MVN_PATH = "data/manifests/mvn_en_full_n2000.pt"
 DEFAULT_OUT_PATH = "data/manifests/calibration_thresholds.json"
 
 
-def load_mel_predictor(predictor_path: str | Path, device: str = "cpu") -> CausalMelPredictor:
+def load_mel_predictor(predictor_path: str | Path, device: str = "cpu", dtype: str = "float32") -> CausalMelPredictor:
     """Load a CausalMelPredictor checkpoint (supports metadata wrapper dict or bare state_dict)."""
     predictor = load_mel_predictor_checkpoint(str(predictor_path), input_dim=C.N_MELS)  # GRU or conv, from "arch"
-    predictor.to(device)
+    predictor.to(device=device, dtype=getattr(torch, dtype))
     predictor.eval()
     for p in predictor.parameters():
         p.requires_grad_(False)
@@ -52,6 +52,7 @@ def calibrate_thresholds(
     surprisal_percentile: float = 17.5,
     batch_size: int = 32,
     device: str | None = None,
+    predictor_dtype: str = "float32",  # the s_floor of record (2026-12-08) was computed with the fp32 checkpoint
     out_path: str | Path | None = DEFAULT_OUT_PATH,
 ) -> dict:
     """
@@ -122,7 +123,7 @@ def calibrate_thresholds(
 
     if mel_predictor_path:
         run_device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        predictor = load_mel_predictor(mel_predictor_path, device=run_device)
+        predictor = load_mel_predictor(mel_predictor_path, device=run_device, dtype=predictor_dtype)
         surprisal_chunks = []
         for start in range(0, len(mels), batch_size):
             batch_mels = mels[start : start + batch_size]
@@ -182,6 +183,8 @@ def main():
                     help="Surprisal percentile on low-energy tokens for s_floor (15-20th percentile)")
     ap.add_argument("--batch_size", type=int, default=32, help="Batch size for mel predictor inference")
     ap.add_argument("--device", default=None, help="Device for mel predictor (default: cuda if available else cpu)")
+    ap.add_argument("--predictor_dtype", choices=["float32", "float64"], default="float32",
+                    help="Mel predictor precision for s_floor (match COMPRESS_PREDICTOR_DTYPE of the arm)")
     ap.add_argument("--out", default=DEFAULT_OUT_PATH, help="Output JSON path")
     args = ap.parse_args()
 
@@ -195,6 +198,7 @@ def main():
         surprisal_percentile=args.surprisal_percentile,
         batch_size=args.batch_size,
         device=args.device,
+        predictor_dtype=args.predictor_dtype,
         out_path=args.out,
     )
     print(json.dumps(result, indent=2))

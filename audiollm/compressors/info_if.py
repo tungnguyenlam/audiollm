@@ -237,6 +237,9 @@ def load_mel_predictor_checkpoint(path: str, input_dim: int = 80) -> nn.Module:
     return predictor
 
 
+PREDICTOR_DTYPES = {"float64": torch.float64, "float32": torch.float32}
+
+
 class InfoIFCompressor(BaseCompressor):
     """
     Information-Rate Integrate-and-Fire compressor: allocates token budget proportionally to
@@ -254,8 +257,12 @@ class InfoIFCompressor(BaseCompressor):
         stack: int = 8,
         mel_dim: int = 80,
         seed: int = 0,
+        predictor_dtype: str = "float64",
     ):
         super().__init__()
+        if predictor_dtype not in PREDICTOR_DTYPES:
+            raise ValueError(f"predictor_dtype must be one of {sorted(PREDICTOR_DTYPES)}, got {predictor_dtype!r}")
+        self.predictor_dtype = PREDICTOR_DTYPES[predictor_dtype]
         self.s_floor = float(s_floor)
         self.eps = float(eps)
         self.stack = int(stack)
@@ -270,15 +277,17 @@ class InfoIFCompressor(BaseCompressor):
         for p in self.predictor.parameters():
             p.requires_grad_(False)
         self.predictor.eval()
-        # The frozen predictor always runs in float64: in fp32 the batched MIOpen/cuDNN GRU gives surprisals that
+        # The frozen predictor runs in float64 by default: in fp32 the batched MIOpen/cuDNN GRU gives surprisals that
         # depend on batch composition (|ds| ~ 6e-5 measured on the RX 9060 XT), which moves IF boundaries and breaks
-        # batch invariance; float64 takes the native kernels and is invariant. Applies to the conv predictor too
-        # (fp32 conv algorithm choice can depend on the batch shape).
-        self.predictor.double()
+        # batch invariance; float64 takes the native kernels and is invariant. predictor_dtype="float32" is ~6.5x
+        # faster for the conv predictor (shifted GEMMs, no MIOpen RNN/conv kernels); use it only where
+        # scripts/check_info_if_invariance.py has shown identical group spans on real data. Water-filling and IF
+        # always stay in float64.
+        self.predictor.to(dtype=self.predictor_dtype)
 
-    def _ensure_fp64_predictor(self):
-        if next(self.predictor.parameters()).dtype != torch.float64:
-            self.predictor.double()
+    def _ensure_predictor_dtype(self):
+        if next(self.predictor.parameters()).dtype != self.predictor_dtype:
+            self.predictor.to(dtype=self.predictor_dtype)
 
     def train(self, mode: bool = True):
         super().train(mode)
@@ -303,7 +312,7 @@ class InfoIFCompressor(BaseCompressor):
 
         with torch.no_grad():
             if aux.get("mel") is not None:
-                self._ensure_fp64_predictor()
+                self._ensure_predictor_dtype()
                 pred_device = next(self.predictor.parameters()).device
                 mel = aux["mel"].to(device=pred_device)
                 mel_lengths = aux.get("mel_lengths")

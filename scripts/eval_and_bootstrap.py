@@ -348,6 +348,7 @@ def load_eval_model(
     theta_sil: float | None = None,
     s_floor: float | None = None,
     mel_predictor: str | None = None,
+    predictor_dtype: str | None = None,
     cif_scale: bool | None = None,
     device: str | None = None,
 ):
@@ -382,6 +383,8 @@ def load_eval_model(
         C.COMPRESS_S_FLOOR = float(s_floor)
     if mel_predictor is not None:
         C.COMPRESS_MEL_PREDICTOR = str(mel_predictor)
+    if predictor_dtype is not None:
+        C.COMPRESS_PREDICTOR_DTYPE = str(predictor_dtype)
     if cif_scale is not None:
         C.COMPRESS_CIF_SCALE = bool(cif_scale)
 
@@ -546,6 +549,8 @@ def build_parser() -> argparse.ArgumentParser:
     comp.add_argument("--theta_sil", type=float, default=None, help="Silence-first MVN energy threshold")
     comp.add_argument("--s_floor", type=float, default=None, help="InfoIF surprisal floor")
     comp.add_argument("--mel_predictor", default=None, help="Path to frozen CausalMelPredictor .pt checkpoint")
+    comp.add_argument("--predictor_dtype", choices=["float64", "float32"], default=None,
+                      help="InfoIF Mel predictor precision (default: the checkpoint config, else float64)")
     comp.add_argument("--cif_scale", action=argparse.BooleanOptionalAction, default=None,
                       help="CIF exact-budget scaling (--cif_scale / --no-cif_scale)")
 
@@ -633,6 +638,7 @@ def run_cli(argv=None) -> dict:
             theta_sil=args.theta_sil,
             s_floor=args.s_floor,
             mel_predictor=args.mel_predictor,
+            predictor_dtype=args.predictor_dtype,
             cif_scale=args.cif_scale,
             device=args.device,
         )
@@ -678,6 +684,7 @@ def run_cli(argv=None) -> dict:
             "theta_sil": float(C.COMPRESS_THETA_SIL),
             "s_floor": float(C.COMPRESS_S_FLOOR),
             "mel_predictor": str(C.COMPRESS_MEL_PREDICTOR),
+            "predictor_dtype": str(C.COMPRESS_PREDICTOR_DTYPE),
             "cif_scale": bool(C.COMPRESS_CIF_SCALE),
             "batch_size": int(args.batch_size),
             "limit": args.limit,

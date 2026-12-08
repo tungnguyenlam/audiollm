@@ -564,5 +564,22 @@ class TestCompressorRefinements(unittest.TestCase):
                     self.assertEqual(out_1.group_spans[0], out_b.group_spans[i], (dev, r, i))
 
 
+    def test_info_if_predictor_dtype_option(self):
+        from audiollm.compressors import CausalConvMelPredictor
+        from audiollm.compressors.info_if import InfoIFCompressor
+
+        self.assertEqual(next(InfoIFCompressor(predictor=CausalConvMelPredictor()).predictor.parameters()).dtype,
+                         torch.float64)  # default stays exact
+        comp = InfoIFCompressor(predictor=CausalConvMelPredictor(), predictor_dtype="float32").eval()
+        self.assertEqual(next(comp.predictor.parameters()).dtype, torch.float32)
+        comp.predictor.double()  # a stray cast is undone on the next forward
+        h, lengths, aux = _make_batch([37, 120, 5, 1], hidden_size=64, pad_garbage=True)
+        for r in (0.75, 0.5):
+            out = comp(h, lengths, retention=r, aux_features=aux)
+            torch.testing.assert_close(out.out_lengths, exact_budget(lengths, r))
+        self.assertEqual(next(comp.predictor.parameters()).dtype, torch.float32)
+        with self.assertRaises(ValueError):
+            InfoIFCompressor(predictor=CausalConvMelPredictor(), predictor_dtype="bfloat16")
+
 if __name__ == "__main__":
     unittest.main()

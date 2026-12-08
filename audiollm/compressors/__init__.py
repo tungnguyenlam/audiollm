@@ -71,6 +71,7 @@ def build_compressor(name: str, hidden_size: int, **kwargs) -> BaseCompressor:
             stack=kwargs.get("stack", C.STACK),
             mel_dim=kwargs.get("mel_dim", C.N_MELS),
             seed=kwargs.get("seed", C.SEED),
+            predictor_dtype=kwargs.get("predictor_dtype", C.COMPRESS_PREDICTOR_DTYPE),
         )
     if name == "cif":
         default_ret = C.COMPRESS_RETENTION if C.COMPRESS_RETENTION < 1.0 else 0.5
