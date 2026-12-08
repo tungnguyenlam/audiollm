@@ -124,19 +124,29 @@ class CausalMelPredictor(nn.Module):
 
 
 class _CausalConvBlock(nn.Module):
-    """Pre-norm residual block: x + W_1x1(GELU(dilated causal conv(LN(x)))). Left-padding only, so frame u sees <= u."""
+    """
+    Pre-norm residual block: x + W_out(GELU(dilated causal conv(LN(x)))), on [B, T, C]. The dilated causal conv is
+    computed as ONE GEMM over the k left-shifted copies of the input (concatenated on channels): identical maths to
+    nn.Conv1d with left padding (|diff| 2e-13 in fp64), but MIOpen has no fast dilated-conv1d kernel on the
+    RX 9060 XT (~500 ms per layer fwd+bwd at B=32, T=1500 vs ~9 ms as a GEMM), and GEMMs never re-tune per shape.
+    """
 
     def __init__(self, channels: int, kernel_size: int, dilation: int):
         super().__init__()
-        self.left_pad = (kernel_size - 1) * dilation
+        self.kernel_size = int(kernel_size)
+        self.dilation = int(dilation)
+        self.left_pad = (self.kernel_size - 1) * self.dilation
         self.norm = nn.LayerNorm(channels)
-        self.conv = nn.Conv1d(channels, channels, kernel_size, dilation=dilation)
-        self.proj = nn.Conv1d(channels, channels, 1)
+        self.conv = nn.Linear(self.kernel_size * channels, channels)  # taps ordered oldest ... current frame
+        self.proj = nn.Linear(channels, channels)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:  # x: [B, C, T]
-        y = self.norm(x.transpose(1, 2)).transpose(1, 2)
-        y = self.conv(F.pad(y, (self.left_pad, 0)))
-        return x + self.proj(F.gelu(y))
+    def forward(self, x: torch.Tensor) -> torch.Tensor:  # x: [B, T, C]
+        num_frames = x.shape[1]
+        y = F.pad(self.norm(x), (0, 0, self.left_pad, 0))  # zeros before frame 0 only: strictly causal
+        taps = torch.cat(
+            [y[:, j * self.dilation: j * self.dilation + num_frames] for j in range(self.kernel_size)], dim=-1
+        )
+        return x + self.proj(F.gelu(self.conv(taps)))
 
 
 class CausalConvMelPredictor(nn.Module):
@@ -145,7 +155,7 @@ class CausalConvMelPredictor(nn.Module):
     workplan's allowed alternative to the GRU. Same interface and Gaussian head as CausalMelPredictor, but it is parallel
     over time: a GRU must step through ~11k frames sequentially for a 110 s clip (~2.5 s on the RX 9060 XT), which
     outweighs the prefill time that compression saves. Defaults: 192 channels, kernel 3, dilations (1..16) x 2 ->
-    1.52 M params, receptive field 1 + 2 * 2 * 31 = 125 frames (1.25 s) of strictly past context.
+    1.53 M params, receptive field 1 + 2 * 2 * 31 = 125 frames (1.25 s) of strictly past context.
     """
 
     def __init__(
@@ -164,7 +174,7 @@ class CausalConvMelPredictor(nn.Module):
         self.dilations = tuple(int(d) for d in dilations)
         self.min_log_var = float(min_log_var)
         self.max_log_var = float(max_log_var)
-        self.inp = nn.Conv1d(self.input_dim, self.channels, 1)
+        self.inp = nn.Linear(self.input_dim, self.channels)
         self.blocks = nn.ModuleList(_CausalConvBlock(self.channels, self.kernel_size, d) for d in self.dilations)
         self.out_norm = nn.LayerNorm(self.channels)
         self.head = nn.Linear(self.channels, 2 * self.input_dim)
@@ -181,10 +191,10 @@ class CausalConvMelPredictor(nn.Module):
             empty = mel.new_zeros((batch_size, 0, feat_dim))
             return empty, empty
         x_in = torch.cat([mel.new_zeros((batch_size, 1, feat_dim)), mel[:, :-1, :]], dim=1)  # shift: u sees < u
-        x = self.inp(x_in.transpose(1, 2))
+        x = self.inp(x_in)
         for block in self.blocks:
             x = block(x)
-        params = self.head(self.out_norm(x.transpose(1, 2)))
+        params = self.head(self.out_norm(x))
         mu, log_var = params.chunk(2, dim=-1)
         log_var = log_var.clamp(min=self.min_log_var, max=self.max_log_var)
         return mu, log_var
