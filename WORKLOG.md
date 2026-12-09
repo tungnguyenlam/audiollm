@@ -90,3 +90,13 @@ Earlier months: `docs/worklog_archive/YYYY-MM.md`.
 - Decision (Quý): info-IF Level 1 configs use float32 (~0.30 vs ~0.52 s/step; 18 vs 116 ms predictor per 110 s).
   Reported as a deviation from contract item 3. Revert before ~15:45 Dec 9 with
   `make_compression_configs.py --arms info_if --predictor_dtype float64`. Details: report/compression/STATUS.md.
+
+## 2026-12-09 - info-IF Level 1 back to the fp64 predictor (train and eval)
+- Decision (Quý): reverses the same-day fp32 choice. Both Level 1 info-IF configs
+  (`configs/level1_info_if_r{050,075}_4ep_seed0.json`) now set COMPRESS_PREDICTOR_DTYPE float64, and evaluation
+  reads it from the run config. Training uses fp64 too, so contract item 3 (batch invariance) holds exactly in both.
+- Why: fp32 fails the 1e-4 |dz| tolerance (1.01e-4). fp32 training + fp64 eval would add a train/eval mismatch for
+  info-IF only, and pair WER/latency from different settings. fp32-vs-fp64 span agreement was never measured directly.
+- Cost: ~0.52 vs ~0.30 s/step, ~+13 h per info-IF run (~+27 h for r050+r075). The queue now ends around Dec 14.
+- fp32 is reported only as a separately labelled deployment variant (Level 0 TOST-equivalent, 18 vs 116 ms merge).
+  Details: report/compression/STATUS.md.

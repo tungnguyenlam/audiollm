@@ -34,14 +34,17 @@ manifests). Everything after it is token-compression work.
 
 - **Conv1D predictor** (1.53 M params, receptive field 125 frames, dilated convs as shifted GEMMs) replaces the GRU:
   116 ms fp64 / 18 ms fp32 per 110 s clip vs 1,223 ms (GRU fp64). s_floor −46.97 on calibration_512 only.
-- **fp32 predictor for info-IF Level 1** (Quý's decision, 2026-12-09). WER is TOST-equivalent to fp64 at every R on
-  both sets (|Δ| ≤ 0.13 pp). Batch invariance on all 512 calibration utterances × 12 batch layouts: identical group
-  spans, but max |Δz| 1.01e-4 (contract tolerance 1e-4), because fp32 GEMMs on the RX 9060 XT depend on row position.
-  This is a documented deviation from contract item 3; fp64 stays the default and passes exactly
-  (`results/efficiency/info_if_invariance_conv_float{32,64}.json`).
+- **fp64 predictor for info-IF Level 1** (Quý's decision, 2026-12-09, reverses the same-day fp32 choice). fp32 is
+  TOST-equivalent to fp64 in Level 0 WER at every R (|Δ| ≤ 0.13 pp) and gives identical group spans on all 512
+  calibration utterances × 12 batch layouts, but max |Δz| 1.01e-4 exceeds the 1e-4 tolerance (fp32 GEMMs on the
+  RX 9060 XT depend on row position). Training with fp32 and evaluating with fp64 would add a train/eval mismatch for
+  info-IF only, and pair WER and latency from different settings. So training and evaluation both use fp64, which
+  passes exactly (`results/efficiency/info_if_invariance_conv_float{32,64}.json`). Cost: ~0.52 vs ~0.30 s/step,
+  about +13 h for each info-IF run. fp32 stays an option (`--predictor_dtype float32`) and is reported only as a
+  separately labelled deployment variant, using its Level 0 equivalence result.
 - **Efficiency (idle GPU, epoch_4, 82–119 s clips):** prefill 77.8 ms → −17.8 % (R 0.75) / −34 % (R 0.5); cache
   14.3 → 10.7 → 7.2 MB. The fp64 info-IF merge (105 ms) cancels the gain; fp32 (~18 ms) keeps a small net gain.
-- **Level 1 queue** since 2026-12-08 23:20: silence_first r050 (ETA ~15:45 Dec 9), then info_if r050 (fp32),
+- **Level 1 queue** since 2026-12-08 23:20: silence_first r050 (ETA ~15:45 Dec 9), then info_if r050 (fp64, ~31 h),
   random_adjacent r050, and the three r075 runs. Stop with `touch results/compression_queue.STOP`.
 - Branch renamed to `quy/token-compression` and published; master (`85b199f`, audio read retry) merged in.
 

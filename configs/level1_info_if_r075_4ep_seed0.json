@@ -65,5 +65,5 @@
   "CORRECTION_P": 0.0,
   "COMPRESS_S_FLOOR": -46.973238,
   "COMPRESS_MEL_PREDICTOR": "data/models/mel_predictor_conv_h120_seed0/predictor.pt",
-  "COMPRESS_PREDICTOR_DTYPE": "float32"
+  "COMPRESS_PREDICTOR_DTYPE": "float64"
 }
