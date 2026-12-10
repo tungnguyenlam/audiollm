@@ -1,16 +1,98 @@
-% Token compression (Quý) -- Efficiency (RQ3). Numbers come ONLY from results/efficiency/<tag>/summary.{json,md}
-% produced by scripts/bench_efficiency.py; fill the table from summary.md, never by hand-editing values.
-\subsection{Measured efficiency on long audio}
-Short utterances (5--10\,s) are dominated by autoregressive decoding, so the benefit of a shorter prefill barely shows.
-We therefore benchmark on 60--120\,s clips made by concatenating consecutive LibriSpeech test-clean utterances of the same
-speaker, on the RX~9060~XT (ROCm, bf16, batch size 1, no padding), with warm-up and 10 repeats (median $\pm$ IQR). For
-each arm we report (a) the merge overhead (token energy plus compressor; for info-IF this includes the Mel predictor),
-(b) prefill latency (projector + compression + one LLM forward over [BOS][audio][prompt]), (c) peak VRAM and the size of
-the LFM2 hybrid cache (attention K/V plus short-convolution states), and (d) end-to-end real-time factor with greedy
-decoding.
+% Token compression -- Efficiency section (Quý, RQ3). Every number comes from results/efficiency/:
+%   en_base_4ep_s0_ep4_idle/summary.md (main table), en_base_4ep_s0_ep4_idle_infoif_gru/summary.md (GRU row),
+%   predictor_microbench.json (Table tab:eff-predictor), and master_results.jsonl tags L0_en_base_4ep_s0_ep4_* (WER).
+% Update the table from those files; never edit numbers by hand.
+\section{Does Compression Actually Save Time?}
+\label{sec:efficiency}
 
-% \input{../../results/efficiency/<tag>/table.tex}   % TODO(Quý): fill after the converged baseline is readable
-\paragraph{Caveat found in the smoke test.} The GRU predictor runs sequentially over every Mel frame (100\,Hz). In a
-smoke test on a GPU shared with other jobs, it cost about 1.4\,s per 110\,s clip, which cancels the prefill saving of
-$R=0.5$. We will report this overhead separately and also measure a causal Conv1D predictor variant on an idle GPU; the
-workplan allows either architecture.
+Fewer tokens should mean a cheaper prefill, but the compressor itself is not free, and decoding often dominates
+anyway. So we measure what each method saves rather than assume it. The short answer: the simple methods save about a
+third of the prefill time at $R=0.5$, while info-IF currently costs more than it saves, because its predictor runs in
+float64.
+
+\paragraph{Setup.} Savings only become visible on long inputs, so we build 12 clips of 82--119\,s by concatenating
+consecutive LibriSpeech test-clean utterances of the same speaker. All timings use the final no-merge checkpoint on an
+otherwise idle AMD Radeon RX~9060~XT (16\,GB, ROCm~7.1, PyTorch~2.13, bf16 LLM, batch size 1, no padding). Each clip
+gets 3 warm-up runs and 10 timed runs; we report the median over clips of the per-clip medians. We measure:
+\begin{itemize}
+  \item \textbf{merge time}: everything the compressor does, including token energy and, for info-IF, the Mel
+        predictor;
+  \item \textbf{prefill time}: projector, compressor and one LLM forward pass over BOS, audio and prompt, with the LLM
+        part also reported on its own;
+  \item \textbf{cache size}: the LFM2 decoding state, i.e.\ attention keys/values plus short-convolution states, and
+        \textbf{peak memory} above the loaded weights during prefill;
+  \item \textbf{real-time factor} (RTF): wall time of a full greedy transcription divided by audio duration.
+\end{itemize}
+
+\begin{table}[t]
+\caption{Measured efficiency on 82--119\,s clips (idle GPU, median over 12 clips). Prefill includes the merge time; the
+LLM forward alone is in parentheses. The other cheap methods (random-adjacent, silence-first) are within 0.5\,ms of
+uniform. info-IF uses the float64 Conv1D predictor of all reported results.}
+\label{tab:eff}
+\centering
+\small
+\begin{tabular}{@{}lcrrrr@{}}
+\toprule
+Method & $R$ & Merge & Prefill (LLM) & $\Delta$ & Cache \\
+       &     & ms    & ms            &          & MB    \\
+\midrule
+No merge  & 1.00 & 0.0   & 77.8 (61.6)  & ---         & 14.3 \\
+\midrule
+Uniform   & 0.75 & 0.9   & 64.0 (46.7)  & $-18\%$     & 10.7 \\
+Affinity  & 0.75 & 1.3   & 64.2 (46.7)  & $-18\%$     & 10.7 \\
+info-IF   & 0.75 & 105.0 & 168.6 (46.2) & $+117\%$    & 10.7 \\
+\midrule
+Uniform   & 0.50 & 0.9   & 51.1 (33.6)  & $-34\%$     & 7.2 \\
+Affinity  & 0.50 & 1.3   & 51.3 (33.5)  & $-34\%$     & 7.2 \\
+info-IF   & 0.50 & 104.9 & 156.0 (33.4) & $+101\%$    & 7.2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Fewer tokens do pay off.} In Table~\ref{tab:eff}, the LLM forward shrinks almost in proportion to the
+number of tokens: from 61.6\,ms to 46.7\,ms at $R=0.75$ and to 33.6\,ms at $R=0.5$, a 45\% cut for half the tokens.
+The whole prefill falls by 18\% and 34\%, less than the LLM part alone, because the projector and the prompt cost the
+same either way. The decoding state shrinks exactly with $R$, from 14.3 to 10.7 and 7.2\,MB, and peak prefill memory
+drops from 65 to 53\,MB. The cheap compressors cost about 1\,ms per clip, so nearly all of that saving survives.
+
+\paragraph{But the merge step has a tight budget.} The saving is small in absolute terms: 27\,ms at $R=0.5$ and 14\,ms
+at $R=0.75$ for roughly 100\,s of audio. A compressor must therefore stay below about \textbf{0.25\,ms per second of
+audio} at $R=0.5$, and about half that at $R=0.75$, or it costs more than it saves. The similarity and energy methods
+sit more than twenty times below this line. info-IF, at 105\,ms per clip, sits four times above it, and its prefill
+\emph{doubles}.
+
+\begin{table}[t]
+\caption{Mel predictor cost per 110\,s clip (ms, 5 repeats) and Level~0 WER at $R=0.75$ (test-clean / test-other).
+The fp32 predictor gives the same boundaries but is not exactly batch invariant (\S\ref{sec:method-infoif}).}
+\label{tab:eff-predictor}
+\centering
+\small
+\begin{tabular}{@{}llrrc@{}}
+\toprule
+Predictor & Precision & GPU & CPU & WER @ $R=0.75$ \\
+\midrule
+GRU    & fp64 & 1223 & 530 & 24.24 / 40.04 \\
+GRU    & fp32 & 738  & 468 & --- \\
+Conv1D & fp64 & 116  & 339 & 26.36 / 41.05 \\
+Conv1D & fp32 & 18   & 146 & 26.29 / 40.99 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Where the time goes in info-IF.} Almost all of it is the predictor (Table~\ref{tab:eff-predictor}). The
+first version used a GRU, which has to step through about 11{,}000 frames one at a time. Even with only 1.5\,M
+parameters, that takes 1.2\,s on the GPU, about 15 times the whole prefill. Replacing it with a causal convolutional
+network of the same size, which processes all frames in parallel, cuts the cost tenfold to 116\,ms, at a price of 1--2
+WER points at Level~0. The rest is precision. Consumer GPUs run float64 far slower than float32, and the same Conv1D
+predictor in fp32 takes 18\,ms, which would fit inside the $R=0.5$ budget. Its WER matches float64 within 0.13 points
+at every $R$, and it keeps every boundary identical, but its outputs move by up to $10^{-4}$ when the batch changes
+(\S\ref{sec:method-infoif}). We chose exact batch invariance for every reported result, so Table~\ref{tab:eff} shows
+the float64 cost; the fp32 row of Table~\ref{tab:eff-predictor} is what a deployment that accepts this small batch
+dependence would pay.\footnote{We have not yet benchmarked the fp32 predictor end to end; the 18\,ms comes from the
+predictor microbenchmark.}
+
+\paragraph{End-to-end time barely moves.} Even on these long clips, greedy decoding dominates the wall time: RTF is
+0.012 without merging and 0.012--0.015 for every cheap method, with no consistent trend. Compression is therefore
+mainly a prefill and memory saving. It matters most when prefill dominates, for example long audio with short
+outputs, many concurrent requests sharing memory, or repeated questions about the same recording, and less for
+single-stream transcription.

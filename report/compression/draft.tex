@@ -1,0 +1,14 @@
+% Standalone build of the token-compression sections. Copy the icml2026 .sty/.bst and references.bib from
+% report/Final_Project_Proposal_LaTeX/ next to this file, then: pdflatex draft; bibtex draft; pdflatex draft; pdflatex draft
+\documentclass{article}
+\usepackage[T1]{fontenc}\usepackage{microtype}\usepackage{graphicx}\usepackage{booktabs}\usepackage{xurl}
+\usepackage{hyperref}\usepackage[preprint]{icml2026}\usepackage{amsmath,amssymb}
+\icmltitlerunning{Encoder-Free Audio Token Compression}
+\begin{document}
+\twocolumn[\icmltitle{Token compression sections (draft build)}\vskip 0.3in]\printAffiliationsAndNotice{}
+\input{related_work}
+\input{method}
+\input{efficiency}
+\bibliography{references,refs_compression}
+\bibliographystyle{icml2026}
+\end{document}

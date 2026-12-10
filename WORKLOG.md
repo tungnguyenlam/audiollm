@@ -100,3 +100,15 @@ Earlier months: `docs/worklog_archive/YYYY-MM.md`.
 - Cost: ~0.52 vs ~0.30 s/step, ~+13 h per info-IF run (~+27 h for r050+r075). The queue now ends around Dec 14.
 - fp32 is reported only as a separately labelled deployment variant (Level 0 TOST-equivalent, 18 vs 116 ms merge).
   Details: report/compression/STATUS.md.
+
+## 2026-12-10 - Token compression: Method, Related Work and Efficiency sections drafted
+- New `report/compression/{method,related_work,efficiency}.tex` (drop-in \section files, ICML 2026 template) and
+  `draft.tex` to build them alone; they replace `method_controls_infoif.tex` / `related_work_additions.tex`.
+  10 new bib keys in `refs_compression.bib`. Compiles cleanly with the proposal template (6 pages incl. refs).
+- Style follows the alexwang.ai associative-memory post: plain-language goal first, then math, then a reading of it;
+  bold terms on first use; concrete numbers; caveats in footnotes.
+- Method covers exact budget, batch invariance, calibration, all controls, info-IF (Conv1D predictor, floor,
+  water-filling, IF, fp64 numerics) and Level 0/1. Affinity and learned-CIF paragraphs carry TODO(Tùng)/TODO(Huy).
+- Efficiency uses the idle epoch_4 bench: prefill -18%/-34% at R .75/.5, cache 14.3->10.7->7.2 MB; merge must stay
+  under ~0.25 ms per audio second at R .5; info-IF fp64 (105 ms) doubles prefill; fp32 predictor (18 ms) not yet
+  benchmarked end to end.

@@ -1,0 +1,44 @@
+% Token compression -- Related Work (Quý). Drop-in replacement for \section{Related Work} of the final report.
+% Grouped by idea; every citation supports one specific claim. New keys are in refs_compression.bib.
+\section{Related Work}
+\label{sec:related}
+
+Three lines of work meet in this project: speech LLMs that skip the encoder, methods that shorten a token sequence,
+and the much older idea that a speech signal should be sampled more densely where it changes unpredictably.
+
+\paragraph{Encoder-free speech LLMs.} Most speech LLMs put a large pretrained encoder in front of the language model
+and connect the two with a small projector that also lowers the frame rate, for example by stacking frames or by a
+fixed-length query bank \citep{yu2024connecting,ma2024slam}. Mel-LLM removes the encoder and feeds lightly projected
+Mel features to the LLM directly, studying fixed input rates \citep{fan2026mel}. \citet{harwath2026implicit} show that
+the early layers of such models behave as an implicit acoustic encoder. That matters for us: when we merge tokens at
+the input, we change what those early layers see. In every system above, the rate is the same for every second of
+audio; we ask what happens when it is not.
+
+\paragraph{Merging and pruning tokens.} Token Merging (ToMe) averages similar tokens inside a vision transformer and
+gets a large speed-up with little accuracy loss and no retraining \citep{bolya2023tome}. A-ToMe brings adjacent-token
+merging to transducer speech encoders \citep{li2023atome}, Affinity Pooling groups similar tokens at the input and
+deep layers of speech LLMs without retraining \citep{xiang2026affinity}, and \citet{holyoak2026tokenmerging} find that
+merging inside Whisper still works after fine-tuning. CTC-based compression instead collapses frames that receive the
+same CTC label \citep{gaido2021ctc}, which requires a trained recognizer. All of these measure redundancy as
+\emph{similarity between neighbours}. Our controls ask how much of their gain is silence removal or irregular group
+lengths, and our info-IF arm replaces similarity by \emph{predictability}.
+
+\paragraph{Learned segmentation.} Continuous integrate-and-fire (CIF) learns a firing weight per frame and emits a
+token each time the accumulated weight crosses one \citep{dong2020cif}. ACIF supervises the alignment with DTW
+\citep{issam2026acif}, and ASSET learns variable-length segments with reinforcement learning and a rate penalty
+\citep{xiao2026asset}. These methods learn \emph{where} to cut from the ASR objective. info-IF keeps the CIF mechanism
+but takes the weights from a frozen, label-free predictor, which makes it a useful reference point: if learned CIF
+cannot beat it, the ASR loss is not teaching the boundaries anything that surprisal does not already know.
+
+\paragraph{Spending resolution where information is.} The oldest version of our idea is variable frame rate (VFR)
+analysis for ASR, which keeps more frames where the spectrum changes and fewer in steady regions
+\citep{zhu2000vfr}. \citet{you2004entropy} made the criterion explicitly information-theoretic, using entropy to decide
+where frames are needed. Predictive models of speech supply the same signal in modern form: autoregressive predictive
+coding trains a causal model to predict future Mel frames \citep{chung2019apc}, contrastive predictive coding predicts
+future latents \citep{oord2018cpc}, and a model trained only to tell a frame's true neighbour from distractors finds
+phoneme boundaries, without labels, where neighbouring frames are least alike \citep{kreuk2020phoneme}. Psycholinguistics suggests why this could work: under the uniform information density hypothesis, speakers tend to
+spread information evenly over the signal \citep{levy2007speakers}, so a code with a constant number of tokens per unit of \emph{information}, rather
+than per second, may waste less. Codec research has started to treat audio tokens as a budgeted resource too: UniAdapt
+allocates codec refinement levels by marginal utility under an exact bit budget \citep{zhao2026uniadapt}, but for
+reconstruction and generation rather than as input to an LLM. We are not aware of prior work that applies surprisal-driven, exact-budget allocation to the input of an encoder-free
+speech LLM.

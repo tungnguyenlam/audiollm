@@ -1,0 +1,190 @@
+% Token compression -- Method section (Quý). Drop-in replacement for \section{Method} of the final report.
+% Sources: audiollm/compressors/{base,heuristics,info_if,cif}.py, data/manifests/calibration_thresholds.json,
+% data/models/mel_predictor_conv_h120_seed0/predictor.summary.json, report/compression/STATUS.md.
+% Paragraphs marked TODO(Tùng) / TODO(Huy) describe teammates' arms from the shared code; owners should confirm them.
+\section{Method}
+\label{sec:method}
+
+We want to know \emph{where} an encoder-free speech LLM can afford to lose audio tokens. To answer that cleanly, every
+method we compare has to spend exactly the same number of tokens on every utterance, see no labels when deciding what
+to merge, and give the same answer for an utterance no matter which other utterances share its batch. This section
+first sets up the system and that common contract (\S\ref{sec:method-setup}), then describes the compressors, from
+deliberately naive controls (\S\ref{sec:method-controls}) to an information-driven one (\S\ref{sec:method-infoif}), and
+finally the two ways we use them: training-free and merge-aware (\S\ref{sec:method-levels}).
+
+\subsection{Setup: one budget for every utterance}
+\label{sec:method-setup}
+
+\paragraph{Base system.} An utterance is a normalized log-Mel sequence $X\in\mathbb{R}^{T\times 80}$ at 100 frames/s.
+A convolutional projector stacks $8$ consecutive frames into one \textbf{audio token}, giving
+$H=(h_1,\ldots,h_N)$, $h_t\in\mathbb{R}^{D}$, at 12.5 tokens/s. The tokens are fed, between a BOS token and a text
+prompt, into LFM2.5-230M-Base with rank-64 LoRA, which decodes the transcript. There is no pretrained speech encoder,
+so the first LLM layers have to do the acoustic work themselves \citep{fan2026mel,harwath2026implicit}.
+
+\paragraph{The compressor interface.} A \textbf{compressor} sits between the projector and the LLM. It cuts $H$ into
+$M$ contiguous groups and replaces each group by one vector:
+\begin{equation}
+  z_m=\frac{\sum_{t}w_{t,m}\,h_t}{\sum_t w_{t,m}},\qquad m=1,\ldots,M .
+  \label{eq:pool}
+\end{equation}
+For the hard-boundary methods, $w_{t,m}\in\{0,1\}$ says whether token $t$ belongs to group $m$, so $z_m$ is a plain
+mean. For the integrate-and-fire methods, $w_{t,m}\in[0,1]$, so a token can be split between two neighbouring groups.
+Every compressor implements one interface: it receives the padded batch, the true lengths $N_i$, a retention $R$ and
+label-free side features (the Mel frames), and returns the compressed embeddings, the output lengths and the group
+spans. Choosing the boundaries is not differentiable, but gradients still reach the projector and LoRA through
+Eq.~\eqref{eq:pool}.
+
+\paragraph{Exact budget.} Utterance $i$ always gets
+\begin{equation}
+  M_i=\max\bigl(1,\lfloor R\,N_i\rfloor\bigr)
+  \label{eq:budget}
+\end{equation}
+output tokens, for every method and every $R$. We never use a fixed similarity or energy threshold to decide
+\emph{how many} tokens to keep: such a threshold keeps more tokens on some utterances than on others, and a method
+could then look better simply because it spent more tokens where it mattered. With Eq.~\eqref{eq:budget}, two methods
+at the same $R$ produce sequences of identical length for every utterance, so any WER difference comes only from
+\emph{where} the boundaries fall.\footnote{We compute $\lfloor R N_i\rfloor$ in float64 so that it matches
+\texttt{int(R*N)} exactly; in float32, $0.07\times 100$ rounds to 6.}
+
+\paragraph{Batch invariance.} An utterance's output must not depend on the other utterances in its batch. Every
+compressor therefore masks padded positions before it computes any score (similarity, energy, surprisal or cumulative
+mass), and every step is vectorized over the batch, with no per-utterance Python loop in the hot path. Four unit tests
+guard the contract: $R=1$ is the identity, every output has exactly $M_i$ tokens, an utterance gives the same output
+alone and inside a padded batch (tolerance $10^{-4}$), and gradients flow and are deterministic. A stricter GPU check
+compresses all 512 calibration utterances alone and in 12 different batch layouts (sizes 8, 16 and 32, shuffled and
+length-sorted, with the padding filled with garbage values).
+
+\paragraph{Label-free calibration.} Every threshold below is a percentile over a 512-utterance \textbf{calibration
+split} that is disjoint from training, development and test data. No threshold or checkpoint is chosen on development
+or test WER.
+
+\subsection{Controls: what does a ``good'' boundary have to beat?}
+\label{sec:method-controls}
+
+Merging similar or quiet tokens is an old idea, so the interesting question is not whether adaptive merging beats
+nothing, but what it beats. We use three controls. Each one removes a specific explanation for why an adaptive method
+might win.
+
+\paragraph{Uniform.} Output $m$ averages tokens $\lfloor (m-1)N_i/M_i\rfloor$ to $\lfloor mN_i/M_i\rfloor-1$, i.e.\
+nearly equal-size groups. This is what a fixed-rate projector with a larger stride does, and it is the floor every
+adaptive method must clear.
+
+\paragraph{Random-adjacent.} Of the $N_i-1$ boundaries between neighbouring tokens, we remove the $N_i-M_i$ that have
+the largest pseudo-random score $u_{i,t}=\mathrm{hash}_{32}(\mathrm{seed}_i,t)$, where $\mathrm{seed}_i$ hashes the
+global seed together with the utterance ID. Groups now have \emph{unequal} lengths, like an adaptive method's, but the
+boundaries ignore content. The grouping is fixed per utterance, identical in every epoch and on every device. If an
+adaptive method only matches random-adjacent, its gain came from irregular group lengths, not from placing boundaries
+well.
+
+\paragraph{Silence-first.} Much of what adaptive merging removes is silence, which is easy to find without any
+model.\footnote{In early probes, 30--85\% of the tokens removed by affinity merging at a mild threshold lay in the
+quietest 20\% of positions.} Silence-first does only that. The \textbf{token energy} $e_t$ is the mean normalized
+log-Mel over the token's 8 frames and 80 bins, and $\theta_{\mathrm{sil}}=-0.953$ is the 20th percentile of $e_t$ on
+the calibration split. In step 1 we merge across boundaries whose two neighbours are both quieter than
+$\theta_{\mathrm{sil}}$, quietest pairs ($e_{t-1}+e_t$ smallest) first, until either the budget is met or no silent
+boundary is left. That leaves $G_i\ge M_i$ groups. In step 2, if $G_i>M_i$, we pool the remaining groups uniformly,
+mapping group $u\in\{0,\ldots,G_i-1\}$ to output $\lfloor uM_i/G_i\rfloor$, so each silence run counts as one unit and
+no output slot is empty. Silence-first is the null hypothesis for every content-aware method: a gain \emph{beyond}
+silence-first is evidence that the method places boundaries well inside speech, not just that it finds the pauses.
+
+% TODO(Tùng): confirm the affinity description and L_max.
+\paragraph{Affinity.} The similarity-based method from the proposal, made exact-budget: rank the boundaries by the
+cosine similarity of their two neighbouring tokens and remove the $N_i-M_i$ most similar ones, never letting a group
+grow past $L_{\max}=8$ tokens (0.64\,s) unless the budget cannot be met otherwise.
+
+\subsection{info-IF: spend tokens where the audio is surprising}
+\label{sec:method-infoif}
+
+Affinity merging asks whether a token looks like its neighbour. That is a crude question: a formant glide changes the
+spectrum steadily and predictably, so it looks ``novel'' to a similarity score, while a long steady vowel looks
+``redundant'' even when it carries the word's identity. We would rather ask how much \emph{new} information each token
+brings, given everything heard so far, and spend the budget in proportion to it. This is the idea behind entropy-based
+variable frame rate analysis \citep{zhu2000vfr,you2004entropy}. info-IF does it in three steps: a small model measures
+surprisal, water-filling turns surprisal into a per-token mass, and integrate-and-fire turns the masses into exactly
+$M_i$ outputs.
+
+\paragraph{Step 1: surprisal from a causal Mel predictor.} A small predictor $p_\psi$ sees only past frames $x_{<u}$
+and predicts frame $x_u$ as a diagonal Gaussian with mean $\mu_u$ and variance $\sigma^2_u$, in the spirit of
+autoregressive predictive coding \citep{chung2019apc}. The surprisal of frame $u$ is its negative log-likelihood,
+\begin{equation}
+  s_{\mathrm{frame}}(u)=\frac12\sum_{d=1}^{80}\Bigl[
+    \underbrace{\log\bigl(2\pi\sigma_{u,d}^{2}\bigr)}_{\text{uncertainty}}
+    +\underbrace{\frac{(x_{u,d}-\mu_{u,d})^{2}}{\sigma_{u,d}^{2}}}_{\text{prediction error}}\Bigr],
+  \label{eq:surprisal}
+\end{equation}
+and the token surprisal $s_t$ is its mean over the token's 8 frames. Because the variance is learned, the predictor
+can say ``I don't know'' on noise: a large $\sigma^2$ shrinks the prediction-error term, so steady background noise
+does not count as information. The predictor is a strictly causal temporal convolutional network: 10 residual blocks
+of dilated convolutions (kernel 3, dilations $1,2,4,8,16$, repeated twice, 192 channels) see the past 125 frames
+(1.25\,s). It has 1.53\,M parameters and is trained without transcripts on 120\,h of training audio. We select its
+checkpoint by NLL on the calibration split ($-3.46$ nats per frame), and it stays frozen during ASR training, so it
+adds no parameters to the LLM path.\footnote{We first used a 2-layer GRU (1.49\,M parameters). It gives slightly
+lower WER (Table~\ref{tab:eff-predictor}) but has to step through all $\sim$11{,}000 frames of a 110\,s clip one by
+one, which takes 1.2\,s on our GPU, 10 times the convolutional predictor.}
+
+\paragraph{Step 2: from surprisal to mass, by water-filling.} Eq.~\eqref{eq:surprisal} is a log-density, so it can be
+negative, and it is most negative where the predictor is most confident, typically in silence. To get a non-negative
+amount of ``news'' per token, we measure surprisal relative to a floor,
+\begin{equation}
+  \tilde s_t=\max\bigl(s_t-s_{\mathrm{floor}},\,\varepsilon\bigr),
+\end{equation}
+where $s_{\mathrm{floor}}=-46.97$ is the 17.5th percentile of $s_t$ over calibration tokens quieter than
+$\theta_{\mathrm{sil}}$, so near-silent tokens get almost no mass. The natural next step is to give token $t$ the mass
+$\alpha_t=M_i\,\tilde s_t/\sum_j\tilde s_j$. But a very surprising token can then get $\alpha_t>1$, and a single input
+token would fire several identical outputs, which wastes budget on copies. We therefore cap each mass at one and pour
+the excess onto the other tokens, exactly like water-filling in channel capacity \citep{cover2006elements}:
+\begin{equation}
+  \alpha_t=\min\bigl(1,\;c_i\,\tilde s_t\bigr),\qquad \sum_{t=1}^{N_i}\alpha_t=M_i ,
+  \label{eq:waterfill}
+\end{equation}
+where the level $c_i$ is chosen to meet the budget exactly.
+It has a closed form: sort $\tilde s$ in descending order as $v_1\ge v_2\ge\cdots$, find the first
+$k<M_i$ for which $(M_i-k)\,v_{k+1}\le\sum_{j>k}v_j$, and set $c_i=(M_i-k)/\sum_{j>k}v_j$. When no token exceeds one,
+this is exactly the proportional rule.
+
+\paragraph{Step 3: integrate-and-fire.} We walk through the tokens and accumulate their masses,
+$C_t=\sum_{u\le t}\alpha_u$. Every time the running total crosses an integer, one output fires. Token $t$ covers the
+interval $[C_{t-1},C_t)$ of the mass axis, and gives output $m$ the weight
+\begin{equation}
+  w_{t,m}=\bigl[\min(C_t,\,m)-\max(C_{t-1},\,m-1)\bigr]_+ ,
+\end{equation}
+i.e.\ the length of the overlap between its interval and $[m-1,m)$. These weights go into Eq.~\eqref{eq:pool}. This is
+the CIF mechanism \citep{dong2020cif}, except that the weights come from unsupervised surprisal instead of being
+learned. It has three useful properties:
+\begin{itemize}
+  \item \textbf{Exact budget.} $C_{N_i}=M_i$, so exactly $M_i$ outputs fire.
+  \item \textbf{Adaptive resolution.} A surprising region has large $\alpha_t$ and fires often, so it keeps nearly
+        one output per token. A predictable region needs many tokens to fill one unit of mass, so it is merged
+        heavily.
+  \item \textbf{Linear cost.} Because $\alpha_t\le1$, each token overlaps at most two outputs, so the pooling is a
+        two-way scatter-add in $O(N)$ instead of an $O(NM)$ overlap matrix.
+\end{itemize}
+
+\paragraph{Numerics.} Batch invariance turned out to be a numerical problem, not only a masking one. On our ROCm
+GPU, an fp32 matrix multiply gives slightly different results for the same row depending on where the row sits and on
+the batch size. Those differences are only $\sim\!10^{-5}$ per value, but $C_t$ sums thousands of them, and near an
+integer crossing they can move a boundary. We therefore compute $C_t$, the weights and the predictor in float64. Across
+the 512 calibration utterances and 12 batch layouts, float64 gives identical boundaries and a maximum output deviation
+of $4.8\times10^{-7}$. An fp32 predictor also kept every boundary identical, and its WER matched float64 within
+0.13 points at every $R$, but its outputs deviated by up to $1.01\times10^{-4}$, just above our tolerance, so it is
+not used for any reported result.\footnote{The learned CIF arm below shares the integrate-and-fire code and sees the
+same effect in fp32 (deviation $1.5$--$3\times10^{-4}$).}
+
+% TODO(Huy): confirm or replace this paragraph.
+\paragraph{Learned CIF.} The extension from the proposal replaces surprisal by a learned firing weight,
+$\alpha_t=\sigma(g_\phi(h_t))$, where $g_\phi$ is a masked Conv1D--GELU--Linear head of 0.39\,M parameters. The
+weights are rescaled to sum to $M_i$ before integrate-and-fire, and a quantity loss pulls their raw sum towards
+$R\,N_i$, as in CIF \citep{dong2020cif}.
+
+\subsection{Two ways to use a compressor}
+\label{sec:method-levels}
+
+\paragraph{Level 0: training-free.} We insert the compressor into the fully trained no-merge baseline at inference time
+and change nothing else. This measures how much the LLM, trained on uncompressed tokens, tolerates each way of merging.
+
+\paragraph{Level 1: merge-aware training.} We train a new model with the compressor in the forward pass from the
+first step. It uses the same backbone, the same training manifest (3,179\,h, checked by SHA-256), the same sample
+order, optimizer schedule and four-epoch budget (217{,}708 optimizer steps) as the no-merge baseline, so the
+compressor is the only difference. For info-IF, the predictor is frozen and runs in float64 during training and
+evaluation. We evaluate the final (fourth-epoch) checkpoint of every arm, the same rule as for the baseline, so no
+checkpoint is chosen by its WER.
