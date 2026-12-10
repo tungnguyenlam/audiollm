@@ -18,6 +18,18 @@ manifests). Everything after it is token-compression work.
 | Efficiency benchmark | `scripts/bench_efficiency.py` measures merge, prefill, LLM prefill, peak VRAM, LFM2 cache MB and RTF on 60–120 s same-speaker test-clean clips. Smoke-tested only (fresh LoRA on a shared GPU), so there are no real numbers yet. |
 | Writing | `report/compression/method_controls_infoif.tex`, `related_work_additions.tex`, `efficiency.tex` (skeleton without numbers), `refs_compression.bib`. |
 
+## Update 2026-12-11 (Level 1 r050 results, queue reordered)
+
+- Level 1 R = 0.5 (test-clean / test-other): silence_first 9.18 / 26.01, info_if (fp64) 10.06 / 26.58
+  (+0.88 clean, significant; +0.56 other, n.s.). random_adjacent r050 running (ETA ~18:20 Dec 11).
+- No Level 1 uniform or affinity run existed anywhere, so H3 (adaptive vs fixed-rate trained) was untestable.
+  Added `configs/level1_{uniform_mean,affinity_cos}_r{050,075}_4ep_seed0.json` (identical to the other arms except
+  COMPRESSOR) and reordered the queue (`tmux -L quy_l1queue`), most decision-relevant first:
+  uniform r050 (~11:00 Dec 12) → affinity_cos r050 (~03:30 Dec 13) → silence_first r075 (~20:30 Dec 13) →
+  uniform r075 (~13:30 Dec 14) → affinity_cos r075 (~06:30 Dec 15) → random_adjacent r075 (~23:30 Dec 15) →
+  info_if r075 (~08:00 Dec 17, last: longest run, already behind at R = 0.5). ETAs assume no OOM interruption.
+- Evaluator (`tmux -L quy_l1eval`) now also compares every run against Level 1 uniform at the same R.
+
 ## Update 2026-12-09 (final Level 0, Conv1D predictor, fp32, Level 1 running)
 
 - **Final Level 0** on baseline epoch_4, full test-clean / test-other WER (`master_results.jsonl`, tags

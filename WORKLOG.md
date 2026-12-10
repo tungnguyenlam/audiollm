@@ -123,3 +123,14 @@ Earlier months: `docs/worklog_archive/YYYY-MM.md`.
 - Queue moved on: random_adjacent r050 started 01:39 (30% at 06:40, ETA ~18:15 Dec 11). Now 28 GB anon at 30%;
   8 DataLoader workers hold ~2.6 GB private + 1.6 GB swap each. Host-memory growth is an open risk for the 4 remaining
   runs and for other users on the box.
+
+## 2026-12-11 - Level 1 queue reordered: uniform and affinity_cos arms added before the r075 runs
+- Decision (Quý): add Level 1 uniform_mean (fixed-rate trained control, needed for H3) and affinity_cos (best Level 0
+  arm at R >= 0.75) at R 0.5 and 0.75; configs identical to the other arms except COMPRESSOR. CPU check: exact budget,
+  finite grads, affinity 14 ms per batch of 16.
+- New order after random_adjacent r050 (running): uniform r050, affinity_cos r050, silence_first r075, uniform r075,
+  affinity_cos r075, random_adjacent r075, info_if r075 (last). Queue ends ~Dec 17 08:00 if nothing is interrupted.
+- Old launcher (pid 2475881) and evaluator replaced by `tmux -L quy_l1queue` / `tmux -L quy_l1eval` (scopes
+  quy_l1queue2 / quy_l1eval2). The evaluator also compares against Level 1 uniform at the same R.
+- Open risk: host-RAM growth (previous runs peaked ~49 GB + ~56 GB swap) can OOM-kill a run mid-training; resume with
+  scripts/resume_compression_level1.sh.
