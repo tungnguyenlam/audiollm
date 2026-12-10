@@ -112,3 +112,14 @@ Earlier months: `docs/worklog_archive/YYYY-MM.md`.
 - Efficiency uses the idle epoch_4 bench: prefill -18%/-34% at R .75/.5, cache 14.3->10.7->7.2 MB; merge must stay
   under ~0.25 ms per audio second at R .5; info-IF fp64 (105 ms) doubles prefill; fp32 predictor (18 ms) not yet
   benchmarked end to end.
+
+## 2026-12-11 - Level 1 info_if r050 done (10.06/26.58); its train.py was OOM-killed in the final self-test
+- `runs/20261209-174711_level1_info_if_r050_4ep_seed0` (fp64 predictor) finished 217,708 steps in 31h47m (best val
+  12.04 @ 208k). Official eval (eval_and_bootstrap, tag L1_level1_info_if_r050_4ep_seed0, epoch_4): test-clean/other
+  10.06 / 26.58. vs L1 silence_first r050 (9.18 / 26.01): +0.88 clean (sig95), +0.56 other (CI95 [-0.20, +1.31], n.s.).
+- train.py died at 01:37:29 Dec 11 at 93% of its own test-other pass, after epoch_4 was saved. Its scope peaked at
+  48.5 GB RAM + 56.7 GB swap (silence_first r050: 49.6 GB + 55.6 GB), so almost certainly the OOM killer (kernel log
+  not readable without adm). No result lost: only the duplicate train.py test_results.json is missing.
+- Queue moved on: random_adjacent r050 started 01:39 (30% at 06:40, ETA ~18:15 Dec 11). Now 28 GB anon at 30%;
+  8 DataLoader workers hold ~2.6 GB private + 1.6 GB swap each. Host-memory growth is an open risk for the 4 remaining
+  runs and for other users on the box.
