@@ -17,7 +17,7 @@
     "test-clean",
     "test-other"
   ],
-  "BENCHMARK_SETS": "all",
+  "BENCHMARK_SETS": "none",
   "PROJECTOR": "conv",
   "STACK": 8,
   "PROJ_INIT": "match_emb",

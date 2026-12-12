@@ -11,7 +11,9 @@ REPO="$(pwd)"
 STOP_FILE="${STOP_FILE:-/home/shared/audiollm/results/compression_queue.STOP}"  # touch it to stop before the next launch
 for CFG in "$@"; do
   NAME="$(basename "$CFG" .json)"
-  while pgrep -f "python.* train.py" >/dev/null; do sleep 300; done
+  # a live training's main process holds GBs of RSS; an orphaned DataLoader worker left by a killed run (~4 MB, PPID 1)
+  # must not block the queue (it blocked the GPU for ~22 h on 2026-12-12)
+  while ps -eo rss=,args= | awk '$1 > 1000000 && /python.* train.py/ {f=1} END {exit !f}'; do sleep 300; done
   if [[ -e "$STOP_FILE" ]]; then echo "$(date -Is) $STOP_FILE exists: stopping before $NAME"; exit 0; fi
   echo "$(date -Is) launching $NAME"
   env TMPDIR=/tmp TMUX_TMPDIR=/tmp systemd-run --user --scope --unit="quy-${NAME//_/-}" --collect \
