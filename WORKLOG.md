@@ -134,3 +134,9 @@ Earlier months: `docs/worklog_archive/YYYY-MM.md`.
   quy_l1queue2 / quy_l1eval2). The evaluator also compares against Level 1 uniform at the same R.
 - Open risk: host-RAM growth (previous runs peaked ~49 GB + ~56 GB swap) can OOM-kill a run mid-training; resume with
   scripts/resume_compression_level1.sh.
+
+## 2026-12-12 - Level 1 queue stall, random_adjacent resumed, warm1ep schedule added for the 15/12 deadline
+- random_adjacent r050 trainer was OOM-killed at 23:13 11/12 (step ~208k) while Huy's level2 CIF run shared the GPU; an orphaned DataLoader worker (PPID 1, 4 MB) kept `pgrep train.py` true, so the queue sat idle ~20 h. Resumed from the step-206k checkpoint at 21:24 12/12.
+- Huy's level2_cif_dur_r050_warm1ep (1 epoch from en_base_4ep): in-trainer test 8.67 / 24.78, vs L1 silence_first r050 (4 ep from base LLM) 9.18 / 26.01. Not equal compute, so added warm1ep controls with his exact hyperparameters.
+- New queue (deadline 07:00 15/12): silence_first r050 warm1ep, uniform r050 warm1ep, no_merge warm1ep, uniform r050 4ep (H3 control), affinity r050 warm1ep, silence_first/uniform/affinity r075 warm1ep. Dropped: L1 4ep affinity, silence_first/uniform/random/info_if r075 (no time).
+- Launcher now ignores train.py processes under 1 GB RSS; evaluator compares within a schedule (4ep vs warm1ep); `scripts/stop_after_epoch.sh` kills a trainer after its final epoch (skips redundant self-test/benchmark). uniform r050 4ep: BENCHMARK_SETS none (post-training only).
