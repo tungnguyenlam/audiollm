@@ -140,3 +140,10 @@ Earlier months: `docs/worklog_archive/YYYY-MM.md`.
 - Huy's level2_cif_dur_r050_warm1ep (1 epoch from en_base_4ep): in-trainer test 8.67 / 24.78, vs L1 silence_first r050 (4 ep from base LLM) 9.18 / 26.01. Not equal compute, so added warm1ep controls with his exact hyperparameters.
 - New queue (deadline 07:00 15/12): silence_first r050 warm1ep, uniform r050 warm1ep, no_merge warm1ep, uniform r050 4ep (H3 control), affinity r050 warm1ep, silence_first/uniform/affinity r075 warm1ep. Dropped: L1 4ep affinity, silence_first/uniform/random/info_if r075 (no time).
 - Launcher now ignores train.py processes under 1 GB RSS; evaluator compares within a schedule (4ep vs warm1ep); `scripts/stop_after_epoch.sh` kills a trainer after its final epoch (skips redundant self-test/benchmark). uniform r050 4ep: BENCHMARK_SETS none (post-training only).
+
+## 2026-12-13 - Level 1 r050 results: uniform ties silence_first; extra epoch does not help no-merge
+- Official eval (test-clean / test-other, R=0.5): L1 4ep random_adjacent 13.84 / 34.53 (vs silence_first +4.66 / +8.51, sig).
+- warm1ep (1 ep from en_base_4ep, Huy's L2 protocol): no_merge 7.75 / 22.27 (vs 4ep no-merge -0.10 / -0.21, n.s.; TOST-equivalent on other) -> base is converged, warm1ep is an equal-compute protocol.
+- warm1ep silence_first 9.48 / 26.51, uniform_mean 9.17 / 26.37: uniform - silence_first = -0.31 (CI95 -0.55..-0.06, sig) / -0.15 (TOST-equivalent). H3 not supported: silence-first selection gives no gain over fixed-rate pooling once trained.
+- Huy's CIF+dur r050 warm1ep (in-trainer test, which matches official eval within 0.05 on our warm runs): 8.67 / 24.78 -> only arm so far below uniform (-0.50 / -1.59); needs its official eval_and_bootstrap row.
+- L1 4ep uniform r050 at 35% (step 77k): dev tracks silence_first (dev-clean 18.8 vs 19.2 @76k). ETA ~09:00 14/12.
