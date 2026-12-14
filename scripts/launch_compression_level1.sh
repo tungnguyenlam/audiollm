@@ -18,6 +18,6 @@ for CFG in "$@"; do
   echo "$(date -Is) launching $NAME"
   env TMPDIR=/tmp TMUX_TMPDIR=/tmp systemd-run --user --scope --unit="quy-${NAME//_/-}" --collect \
     tmux -L "quy_${NAME}" new-session -d -s "$NAME" \
-    "bash -c 'export TMPDIR=/tmp TMUX_TMPDIR=/tmp; cd $REPO && /home/shared/audiollm/.venv/bin/python train.py --config $CFG 2>&1 | tail -200 > runs/${NAME}.launch.log'"
+    "bash -c 'export TMPDIR=/tmp TMUX_TMPDIR=/tmp; cd $REPO && /home/shared/audiollm/.venv/bin/python train.py --config $CFG ${TRAIN_EXTRA_ARGS:-} 2>&1 | tail -200 > runs/${NAME}.launch.log'"
   sleep 120  # let train.py start before polling again
 done

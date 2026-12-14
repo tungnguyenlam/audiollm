@@ -18,7 +18,7 @@ tsess() {  # <unit/socket/session name> <command>
   env TMPDIR=/tmp TMUX_TMPDIR=/tmp systemd-run --user --scope --unit="$1" --collect \
     tmux -L "$1" new-session -d -s "$1" "bash -c 'export TMPDIR=/tmp TMUX_TMPDIR=/tmp; cd $REPO && $2'"
 }
-tsess "quy_resume_${NAME}" "/home/shared/audiollm/.venv/bin/python train.py --resume $RUN_DIR 2>&1 | tail -200 > runs/${NAME}.resume.log"
+tsess "quy_resume_${NAME}" "/home/shared/audiollm/.venv/bin/python train.py --resume $RUN_DIR ${TRAIN_EXTRA_ARGS:-} 2>&1 | tail -200 > runs/${NAME}.resume.log"
 sleep 60
 if (($#)); then
   tsess quy_l1queue "scripts/launch_compression_level1.sh $* 2>&1 | tee -a /home/shared/audiollm/results/compression_level1_queue.log"
