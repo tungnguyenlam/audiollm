@@ -147,3 +147,8 @@ Earlier months: `docs/worklog_archive/YYYY-MM.md`.
 - warm1ep silence_first 9.48 / 26.51, uniform_mean 9.17 / 26.37: uniform - silence_first = -0.31 (CI95 -0.55..-0.06, sig) / -0.15 (TOST-equivalent). H3 not supported: silence-first selection gives no gain over fixed-rate pooling once trained.
 - Huy's CIF+dur r050 warm1ep (in-trainer test, which matches official eval within 0.05 on our warm runs): 8.67 / 24.78 -> only arm so far below uniform (-0.50 / -1.59); needs its official eval_and_bootstrap row.
 - L1 4ep uniform r050 at 35% (step 77k): dev tracks silence_first (dev-clean 18.8 vs 19.2 @76k). ETA ~09:00 14/12.
+
+## 2026-12-14 - uniform r050 4ep interrupted twice; resumed; queue trimmed to the 07:00 15/12 deadline
+- Trainer died near step 134.3k (early 14/12; cause not logged), resumed 10:30 from 134k with --num_workers 4 (TRAIN_EXTRA_ARGS, commit 8d62428); the host rebooted at 15:43 (step ~195k) and the GPU sat idle until 17:17, when it was resumed from 194k. ETA ~19:45.
+- dev[:200] at 192k: uniform 11.43 / 19.57 vs silence_first 11.24 / 19.67 -> expected tie, consistent with warm1ep.
+- Queue after it: affinity_cos r050 warm1ep (~01:30 15/12), uniform r075 warm1ep (~07:15, at risk), then silence_first r075 / affinity r075 warm1ep (past deadline).
