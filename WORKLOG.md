@@ -152,3 +152,8 @@ Earlier months: `docs/worklog_archive/YYYY-MM.md`.
 - Trainer died near step 134.3k (early 14/12; cause not logged), resumed 10:30 from 134k with --num_workers 4 (TRAIN_EXTRA_ARGS, commit 8d62428); the host rebooted at 15:43 (step ~195k) and the GPU sat idle until 17:17, when it was resumed from 194k. ETA ~19:45.
 - dev[:200] at 192k: uniform 11.43 / 19.57 vs silence_first 11.24 / 19.67 -> expected tie, consistent with warm1ep.
 - Queue after it: affinity_cos r050 warm1ep (~01:30 15/12), uniform r075 warm1ep (~07:15, at risk), then silence_first r075 / affinity r075 warm1ep (past deadline).
+
+## 2026-12-14 - Official eval of Huy's CIF+dur r050 warm1ep (run from audiollm-huy worktree, dirty tree)
+- L2_level2_cif_dur_r050_warm1ep_seed0: 8.65 / 24.79 (in-trainer 8.67 / 24.78). vs uniform warm1ep -0.52 [-0.78,-0.24] / -1.58 [-1.94,-1.22]; vs silence_first warm1ep -0.83 / -1.73; vs silence_first 4ep -0.53 / -1.23; vs no_merge warm1ep +0.90 / +2.52. All sig95.
+- Only arm that beats fixed-rate uniform. Open confound: learned boundaries vs duration embedding (no CIF-without-dur warm1ep run exists).
+- Experiment deadline moved to 00:00 15/12: after uniform r050 4ep (~19:45) no further warm1ep run (~5.6 h) fits.
