@@ -1,0 +1,196 @@
+\documentclass{article}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xurl}
+\usepackage{hyperref}
+\usepackage[preprint]{icml2026}
+\usepackage{amsmath,amssymb}
+\icmltitlerunning{Encoder-Free Audio Token Compression (Milestone)}
+\icmlkeywords{audio language models, token compression, speech recognition}
+\hypersetup{pdftitle={Token Compression for Encoder-Free Audio Language Models: Milestone},pdfauthor={Nguyen Lam Tung, Le Tang Phu Quy, Ly Nhat Huy},pdfsubject={COMP5020 Milestone Report}}
+\newcommand{\dd}[3]{$#1$\,{\scriptsize[$#2,#3$]}}
+\begin{document}
+\twocolumn[
+\icmltitle{Token Compression for Encoder-Free Audio Language Models}
+\begin{center}
+\textit{Project Category: Audio \& Music}\quad\textbf{COMP5020 Milestone Report}
+\end{center}
+\begin{icmlauthorlist}
+\icmlauthor{Nguyen Lam Tung}{vin}
+\icmlauthor{Le Tang Phu Quy}{vin}
+\icmlauthor{Ly Nhat Huy}{vin}
+\end{icmlauthorlist}
+\icmlaffiliation{vin}{VinUniversity, Hanoi, Vietnam}
+\icmlcorrespondingauthor{Nguyen Lam Tung}{26tung.nl@vinuni.edu.vn}
+\icmlcorrespondingauthor{Le Tang Phu Quy}{26quy.ltp@vinuni.edu.vn}
+\icmlcorrespondingauthor{Ly Nhat Huy}{26huy.ln@vinuni.edu.vn}
+\vskip 0.3in
+]
+\printAffiliationsAndNotice{}
+
+\begin{abstract}
+Encoder-free audio language models feed lightly projected Mel features to an LLM at a fixed token rate, spending as many tokens on silence as on rapid speech. We ask whether choosing \emph{where} to merge audio tokens, at an exactly matched per-utterance token budget, preserves ASR accuracy better than uniform pooling, both without retraining and after merge-aware training. In a 230M-parameter Mel-to-LLM system at 12.5 tokens/s, content-aware merging (silence-first, cosine affinity) beats uniform pooling by 3--10 WER points at 75\% retention when inserted without retraining, but this ranking does not survive training: at half the tokens, uniform pooling matches or beats every hand-designed compressor we trained, including a surprisal-driven integrate-and-fire method (info-IF) that we propose. The only compressor that beats uniform pooling under equal compute is a learned continuous integrate-and-fire (CIF) module with a duration embedding ($-0.52$/$-1.58$ WER on LibriSpeech test-clean/other), and its advantage shrinks to $-0.12$/$-0.71$ against a uniform model trained four times longer. All trained results are single-seed and LibriSpeech-only; we state the resulting threats to validity and the remaining experiments.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+Speech LLMs usually place a pretrained speech encoder before the language model. Mel-LLM shows that an LLM can instead read lightly projected Mel features directly \citep{fan2026mel}; \emph{encoder-free} here means no separately pretrained encoder, while a trainable convolutional projector remains. In ASR, audio tokens make up most of the input, so reducing them cuts prefill cost and decoding memory. A fixed rate, however, spends the same number of tokens on a pause as on a dense consonant cluster, which suggests that \emph{content-adaptive} compression could keep accuracy at a lower budget.
+
+Prior evidence for that suggestion is weaker than it looks. Many adaptive-merging studies compare methods whose retained token count varies with a threshold, so a method can win simply by keeping more tokens where it matters; few compare against uniform pooling at the same count, against a silence detector, or against a uniform model \emph{trained} at the same rate. Our research question is therefore: \textbf{at an exactly matched per-utterance token budget, does choosing where to merge preserve ASR accuracy better than uniform pooling, without retraining (Level~0) and after merge-aware training (Level~1)?} We test the three hypotheses from our proposal. \textbf{H1}: content-aware merging beats count-matched uniform pooling, beyond what silence removal explains. \textbf{H2}: merge-aware training recovers most of the loss of training-free merging. \textbf{H3}: after training, a content-aware compressor beats a uniform model trained with the same recipe at the same rate.
+
+\textbf{Preliminary contributions.} (i) An exact-budget, batch-invariant compressor contract with three controls (uniform, random-adjacent, silence-first) that separate boundary placement from token count, irregular group lengths and silence removal (\S\ref{sec:method}). (ii) info-IF, a label-free compressor that allocates tokens in proportion to the surprisal of a causal Mel predictor, with an exact budget. (iii) Evidence that training-free rankings do not transfer: H1 holds at Level~0, H2 holds for every arm, but H3 fails for all four hand-designed compressors; only a learned CIF module beats uniform pooling, and only under the shorter of our two training schedules (\S\ref{sec:results}). (iv) Measured, not assumed, efficiency: halving the tokens cuts prefill by 34\%, and a compressor must cost less than about 0.25\,ms per second of audio to break even.
+
+\section{Related Work}
+\label{sec:related}
+\textbf{Encoder-free speech LLMs.} Encoder-based speech LLMs lower the frame rate with fixed stacking or a query bank in the projector \citep{yu2024connecting,ma2024slam}. Mel-LLM removes the encoder and studies fixed input rates \citep{fan2026mel}, and \citet{harwath2026implicit} show that the early LLM layers of such systems act as an implicit acoustic encoder, so merging at the input changes what those layers see. In all of these systems the rate is the same for every second of audio.
+
+\textbf{Merging and pruning tokens.} ToMe averages similar tokens in vision transformers without retraining \citep{bolya2023tome}. A-ToMe merges adjacent tokens in transducer encoders \citep{li2023atome}, Affinity Pooling groups similar tokens at the input and deep layers of speech LLMs without retraining \citep{xiang2026affinity}, and merging inside Whisper survives fine-tuning \citep{holyoak2026tokenmerging}. These methods measure redundancy as similarity between neighbours and usually fix a threshold, so the retained count varies. Our controls ask how much of their gain is silence removal or irregular group length, and we fix the count exactly.
+
+\textbf{Learned segmentation.} CIF learns a firing weight per frame and emits a token when the accumulated weight crosses one \citep{dong2020cif}; ACIF supervises the alignment with DTW \citep{issam2026acif}, ASSET learns segments with reinforcement learning \citep{xiao2026asset}, and dynamic token pooling learns boundaries for language models \citep{nawrot2023dynamic}. CTC-based compression collapses frames with the same CTC label \citep{gaido2021ctc}, and Speech-LLaMA uses such a CTC compressor in front of a decoder-only LLM \citep{wu2023decoder}. These methods all rely on a trained acoustic model or on supervision of boundaries; whether they help when the LLM itself must learn acoustics from Mel features is the open question we address.
+
+\textbf{Spending resolution where information is.} Variable-frame-rate ASR keeps more frames where the spectrum changes \citep{zhu2000vfr}, and \citet{you2004entropy} use entropy to decide where frames are needed. Predictive models supply this signal in modern form: autoregressive predictive coding predicts future Mel frames \citep{chung2019apc}, CPC predicts future latents \citep{oord2018cpc}, and frame-level contrastive models find phoneme boundaries without labels \citep{kreuk2020phoneme}. info-IF turns predictive surprisal into an exact-budget allocation at the input of an encoder-free LLM.
+
+\section{Method}
+\label{sec:method}
+\subsection{Problem Statement}
+An utterance is a normalized log-Mel sequence $X\in\mathbb{R}^{T\times80}$ at 100 frames/s with transcript $y$. A convolutional projector stacks 8 frames per token, giving $H=(h_1,\ldots,h_N)$ at 12.5 tokens/s, which LFM2.5-230M-Base with rank-64 LoRA decodes between a BOS token and a text prompt. A \textbf{compressor} $c$ partitions $H$ into $M$ contiguous groups and pools each,
+\begin{equation}
+  z_m=\textstyle\sum_t w_{t,m}h_t\big/\sum_t w_{t,m},\qquad m=1,\ldots,M,
+  \label{eq:pool}
+\end{equation}
+with hard weights $w_{t,m}\in\{0,1\}$ for boundary methods and fractional weights for integrate-and-fire methods. For a retention $R$, every compressor must output exactly
+\begin{equation}
+  M_i=\max\bigl(1,\lfloor R\,N_i\rfloor\bigr)
+  \label{eq:budget}
+\end{equation}
+tokens for utterance $i$, and we compare compressors by test WER at equal $R$. Because two compressors at the same $R$ produce sequences of identical length for every utterance, a WER difference can only come from \emph{where} the boundaries fall.
+
+\textbf{Contract.} Three further rules make comparisons valid. (a) \emph{Batch invariance}: padded positions are masked before any score is computed, and the computation is vectorized, so an utterance's output does not depend on its batch; four unit tests check identity at $R=1$, exact $M_i$, batch invariance (tolerance $10^{-4}$) and gradient flow, and a GPU check compresses 512 utterances in 12 batch layouts. (b) \emph{Label-free calibration}: every threshold is a percentile over a 512-utterance calibration split disjoint from training, development and test data; no threshold or checkpoint is chosen on development or test WER. (c) \emph{Fixed evaluation}: every reported number comes from one script that writes a record with the git commit, seed and parameters.
+
+\subsection{Compressors}
+\textbf{Uniform} averages nearly equal-size groups: output $m$ pools tokens $\lfloor(m{-}1)N_i/M_i\rfloor$ to $\lfloor mN_i/M_i\rfloor{-}1$. This is what a larger projector stride does, and it is the floor every adaptive method must clear.
+\textbf{Random-adjacent} removes the $N_i-M_i$ inter-token boundaries with the largest hash score of (seed, utterance ID, position). Its groups are as irregular as an adaptive method's, but content-blind.
+\textbf{Silence-first} merges across boundaries whose two neighbours both have token energy below $\theta_{\mathrm{sil}}$ (the 20th percentile on the calibration split), quietest first, then pools the remaining groups uniformly to exactly $M_i$. It is the null hypothesis for every content-aware method, since early probes found that 30--85\% of tokens removed by affinity merging lay in the quietest 20\% of positions.
+\textbf{Affinity} removes the $N_i-M_i$ boundaries with the highest cosine similarity between neighbouring projector outputs, with groups capped at 8 tokens (0.64\,s) unless the budget requires more.
+
+\textbf{info-IF (ours).} A strictly causal temporal convolutional network (1.53\,M parameters, 1.25\,s receptive field), trained without transcripts on 120\,h of training audio and then frozen, predicts each Mel frame as a diagonal Gaussian. A token's surprisal $s_t$ is the mean negative log-likelihood of its 8 frames; a learned variance lets steady noise score low. We floor it, $\tilde s_t=\max(s_t-s_{\mathrm{floor}},\varepsilon)$, with $s_{\mathrm{floor}}$ a calibration percentile over quiet tokens, and obtain masses by water-filling, $\alpha_t=\min(1,c_i\tilde s_t)$ with $c_i$ chosen in closed form so that $\sum_t\alpha_t=M_i$. Integrate-and-fire then emits an output each time the cumulative mass $C_t$ crosses an integer, with $w_{t,m}=[\min(C_t,m)-\max(C_{t-1},m{-}1)]_+$ in Eq.~\eqref{eq:pool}. Capping $\alpha_t\le1$ prevents duplicated outputs and makes pooling an $O(N)$ two-way scatter. Exact batch invariance required float64 for the predictor and the cumulative sum on our GPU: in fp32, row-position-dependent rounding moved outputs by up to $10^{-4}$.
+
+\textbf{Learned CIF + duration (teammate arm).} A masked Conv1D--GELU--Linear head ($\approx$0.39\,M parameters) predicts $\alpha_t=\sigma(g_\phi(h_t))$, initialized so that $\alpha_t\approx R$. The weights are rescaled to sum to $M_i$ before the same integrate-and-fire, and a quantity loss $\lambda\,((\sum_t\alpha_t-RN_i)/RN_i)^2$ with $\lambda=0.5$ keeps the raw sum near the target. A small MLP ($\approx$0.07\,M parameters) maps each output's (log effective duration, mean energy) to a vector added to $z_m$; its last layer starts near zero. The compressor parameters use a $5\times$ learning rate. Unlike the four hand-designed compressors, this arm therefore differs from uniform in boundaries, in an explicit duration/energy input, in extra parameters and in its objective.
+
+\subsection{Training Levels}
+\textbf{Level~0 (training-free)} inserts a compressor into the final no-merge baseline at inference time. \textbf{Level~1 (merge-aware)} trains with the compressor in the forward pass under one of two schedules, each with an effective batch of 32 utterances, cosine decay and identical sample order:
+\textbf{Schedule~A} (4 epochs, 217{,}708 steps, LR $2{\times}10^{-4}$) trains from the base LLM exactly like the no-merge baseline, so the compressor is the only difference.
+\textbf{Schedule~B} (1 epoch, 54{,}427 steps, LR $10^{-4}$) continues from the trained no-merge baseline. It was the protocol of the CIF arm, so we added uniform, silence-first, affinity and no-merge controls under it to compare at equal compute. We always evaluate the final checkpoint.
+
+\section{Experiments}
+\label{sec:experiments}
+\subsection{Setup}
+\textbf{Data.} The training manifest (SHA-256 fixed for every run) holds 1{,}741{,}670 English utterances, 3{,}169.4\,h, of 1--30\,s: LibriSpeech 960\,h (961.1\,h), GigaSpeech~M (990.2\,h), VoxPopuli (488.2\,h), TED-LIUM~3 (453.8\,h), SPGISpeech~S (196.2\,h), AMI IHM (72.4\,h) and FLEURS (7.4\,h), with no ID collisions with validation or test sets. Calibration uses 512 utterances (64 from each of 8 development sets). Official results use LibriSpeech test-clean (2{,}620 utterances, 5.40\,h, 40 speakers) and test-other (2{,}939, 5.34\,h, 33 speakers) \citep{panayotov2015librispeech}.
+
+\textbf{Metrics.} We report corpus WER with substitution/deletion/insertion rates. For each pair of systems we compute a paired bootstrap of $\Delta$WER that resamples speakers (2{,}000 resamples) \citep{bisani2004bootstrap}, report its 95\% interval, and call a difference \emph{significant} when the interval excludes 0. We call two systems \emph{equivalent} when a TOST test \citep{schuirmann1987tost} places the 90\% interval inside $\pm3\%$ of the reference WER. Efficiency is prefill time, compressor time, decoding-state size and real-time factor on an idle GPU.
+
+\textbf{Implementation.} PyTorch on one AMD Radeon RX~9060~XT (16\,GB, ROCm~7.1), bf16, AdamW, LoRA rank 64 on all linear layers, projector learning rate $2$--$2.5\times$ the base rate, no augmentation, greedy decoding. One Schedule~A run takes roughly 1--1.5 days and one Schedule~B run about 6\,h on this GPU, which is why trained results are single-seed.
+
+\subsection{Results}
+\label{sec:results}
+\begin{table*}[t]
+\caption{Level~0: training-free compression of the no-merge baseline (7.85 / 22.48). WER (\%) on LibriSpeech test-clean / test-other; best per column in bold. All rows at a given $R$ keep exactly the same number of tokens per utterance. info-IF uses the float64 Conv1D predictor.}
+\label{tab:l0}
+\centering
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Compressor & $R=0.93$ & $R=0.87$ & $R=0.75$ & $R=0.50$ \\
+\midrule
+Uniform          & 12.47 / 29.22 & 16.16 / 34.41 & 22.72 / 43.63 & 57.39 / 73.57 \\
+Random-adjacent  & 13.92 / 30.38 & 20.52 / 36.89 & 35.47 / 51.40 & 69.95 / 77.98 \\
+Silence-first    & \phantom{0}9.58 / 23.96 & 12.40 / 26.83 & 19.56 / 36.11 & \textbf{52.61} / 66.66 \\
+Affinity (cosine)& \textbf{\phantom{0}8.34} / \textbf{22.95} & \textbf{10.10} / \textbf{24.69} & \textbf{18.91} / \textbf{33.34} & 56.54 / \textbf{66.04} \\
+info-IF (ours)   & 12.81 / 28.67 & 16.42 / 31.54 & 26.36 / 41.05 & 63.24 / 72.62 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\textbf{Level~0: placement matters a lot without training (H1 holds).} Table~\ref{tab:l0} shows that at every $R$, silence-first and affinity beat uniform pooling by wide margins (at $R=0.75$: $-3.15$ and $-3.81$ on clean, $-7.52$ and $-10.29$ on other, all significant). Affinity beats silence-first on test-other ($-2.77$, significant) but not on test-clean ($-0.65$, CI $[-1.83,0.46]$), so most of affinity's training-free gain is explained by silence removal. Random-adjacent is worst, so irregular group lengths alone hurt. info-IF is worse than uniform on test-clean but better on test-other at every $R$. Every compressor loses accuracy even at $R=0.93$ (affinity: $+0.49$ / $+0.47$) and more than 40 points at $R=0.5$, where errors become deletion-dominated (info-IF: 24.8\% deletions on test-clean, versus 0.9\% without merging): a model trained on 12.5\,Hz tokens drops words it receives at half the rate.
+
+\begin{table*}[t]
+\caption{Level~1 at $R=0.5$ (6.25 tokens/s). WER (\%) and paired $\Delta$WER against uniform \emph{under the same schedule}, with 95\% speaker-bootstrap intervals; negative is better. $^{\ddagger}$TOST-equivalent ($\pm3\%$ relative). Single seed per arm.}
+\label{tab:l1}
+\centering
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Arm & test-clean & $\Delta$ vs uniform & test-other & $\Delta$ vs uniform \\
+\midrule
+\multicolumn{5}{@{}l}{\emph{Schedule A: 4 epochs from the base LLM (same recipe as the baseline)}} \\
+No merge ($R=1$)  & \phantom{0}7.85 & --- & 22.48 & --- \\
+Uniform           & \phantom{0}8.77 & 0 & 25.50 & 0 \\
+Silence-first     & \phantom{0}9.18 & \dd{+0.41}{0.11}{0.74} & 26.01 & \dd{+0.52}{-0.08}{1.18} \\
+info-IF (ours)    & 10.06 & \dd{+1.29}{0.88}{1.71} & 26.58 & \dd{+1.08}{0.32}{1.95} \\
+Random-adjacent   & 13.84 & \dd{+5.07}{4.58}{5.59} & 34.53 & \dd{+9.03}{8.07}{10.01} \\
+\midrule
+\multicolumn{5}{@{}l}{\emph{Schedule B: +1 epoch from the trained no-merge baseline (equal compute)}} \\
+No merge ($R=1$)  & \phantom{0}7.75 & --- & 22.27 & --- \\
+Uniform           & \phantom{0}9.17 & 0 & 26.37 & 0 \\
+Silence-first     & \phantom{0}9.48 & \dd{+0.31}{0.06}{0.55} & 26.51 & $+0.15^{\ddagger}$ \\
+Affinity (cosine) & 11.99 & \dd{+2.82}{2.34}{3.33} & 30.21 & \dd{+3.85}{2.89}{4.74} \\
+CIF + duration    & \textbf{\phantom{0}8.65} & \dd{-0.52}{-0.78}{-0.24} & \textbf{24.79} & \dd{-1.58}{-1.94}{-1.22} \\
+\midrule
+\multicolumn{5}{@{}l}{\emph{Across schedules (paired, same test utterances)}} \\
+CIF + duration (B) vs uniform (A) & & \dd{-0.12}{-0.49}{0.23} & & \dd{-0.71}{-1.36}{-0.05} \\
+Uniform: A vs B & & \dd{-0.40}{-0.70}{-0.09} & & \dd{-0.87}{-1.54}{-0.24} \\
+No merge: A vs B & & \dd{+0.10}{-0.07}{0.26} & & $+0.21^{\ddagger}$ \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.9\textwidth]{fig_delta.pdf}
+\caption{The same-schedule comparisons of Table~\ref{tab:l1} as intervals: $\Delta$WER against uniform pooling at $R=0.5$ (dot: point estimate; bar: 95\% speaker-bootstrap interval). Circles: Schedule~A; squares: Schedule~B. Only CIF + duration lies entirely left of zero on both test sets.}
+\label{fig:delta}
+\end{figure*}
+
+\textbf{Level~1: training recovers most of the loss (H2 holds).} After merge-aware training at $R=0.5$, every arm recovers most of its Level~0 loss (Table~\ref{tab:l1}, Figure~\ref{fig:delta}): uniform falls from 57.39 / 73.57 to 8.77 / 25.50, within 0.92 / 3.02 of the uncompressed model at half the tokens. Errors become substitution-dominated again (uniform: 0.94\% deletions on test-clean).
+
+\textbf{But no hand-designed compressor beats uniform (H3 fails).} Under Schedule~A, silence-first is worse than uniform on test-clean ($+0.41$, significant) and not distinguishable on test-other; info-IF is significantly worse on both sets, and random-adjacent much worse. Under Schedule~B, silence-first is again worse on clean and TOST-equivalent on other, and affinity, the best training-free method, becomes the worst trained one ($+2.82$ / $+3.85$). The Level~0 ranking thus does not predict the Level~1 ranking. One explanation consistent with these results, not yet tested, is that a uniform grid is stationary while content-dependent boundaries move as the projector changes, which makes the downstream mapping harder to learn; for affinity, the boundaries are computed from the very representation being trained.
+
+\textbf{Learned CIF is the only arm below uniform.} Under equal compute (Schedule~B), CIF with a duration embedding beats uniform by $-0.52$ on test-clean and $-1.58$ on test-other, both significant, and recovers about 40\% of the test-other gap between uniform and no merge. On test-other the effect is about four times the half-width of its interval, so it is robust to test-set sampling. Two observations limit what it shows. First, the schedules matter for compressed arms but not for no-merge: four epochs with the compressor beat one epoch of continuation for uniform ($-0.40$ / $-0.87$, significant), while no-merge changes by at most $0.21$. Against the stronger uniform model of Schedule~A, the CIF advantage shrinks to $-0.12$ (not significant) / $-0.71$ (interval just excludes 0). Second, CIF differs from uniform in several ways at once (\S\ref{sec:method}), so we cannot yet attribute its gain to learned boundaries.
+
+\textbf{Efficiency.} On 12 LibriSpeech clips of 82--119\,s, on an idle GPU with batch size 1, uniform pooling at $R=0.5$ cuts prefill from 77.8\,ms to 51.1\,ms ($-34\%$; the LLM forward from 61.6 to 33.6\,ms) and the decoding state from 14.3 to 7.2\,MB, for a compressor cost of 0.9\,ms per clip; silence-first, random-adjacent and affinity cost within 0.5\,ms of it. Since this saves only about 27\,ms per 100\,s of audio, a compressor must cost less than about 0.25\,ms per second of audio at $R=0.5$ to break even. info-IF's float64 predictor costs 105\,ms per clip and doubles prefill; the same predictor in fp32 costs 18\,ms with identical boundaries but is not exactly batch invariant. Greedy decoding dominates end-to-end time (real-time factor 0.012 with or without merging), so compression mainly saves prefill time and memory. CIF has not yet been timed on an idle GPU.
+
+\section{Threats to Validity}
+\label{sec:limits}
+We list the weaknesses of the current setup that bear on the conclusions above.
+
+\textbf{Training variance is unmeasured.} Every trained arm has one seed. Our intervals cover test-set sampling only; a second training run could move a result by an unknown amount. The no-merge A-versus-B difference ($\le0.21$) is a crude lower bound on such noise, not an estimate of it. The proposal planned three seeds for finalists.
+
+\textbf{The two schedules are not fully crossed.} Random-adjacent and info-IF exist only under Schedule~A, affinity and CIF only under Schedule~B. Because compressed arms improve with more training under the compressor, comparisons across schedules confound method with adaptation budget, and the CIF advantage at Schedule~A's budget is unknown.
+
+\textbf{The CIF comparison is not component-matched.} CIF adds about 0.46\,M trainable parameters, an explicit duration and energy input, a quantity loss and a $5\times$ compressor learning rate; we have no CIF-without-duration or uniform-with-duration arm. How its hyperparameters ($\lambda$, learning-rate multiplier) were chosen is not yet documented, and its official evaluation ran from an uncommitted working tree.
+
+\textbf{Narrow coverage.} Trained results exist only at $R=0.5$ and only on LibriSpeech. The proposal promised in-domain evaluation on AMI, VoxPopuli, GigaSpeech, SPGISpeech and FLEURS and held-out evaluation on Earnings-22 and EdAcc; evaluation on four of these is running. Results may not generalize to spontaneous or accented speech, to milder budgets, or to larger backbones.
+
+\textbf{Other threats.} (1) Two Schedule~A runs were interrupted (an out-of-memory kill while another job shared the GPU; a crash of unknown cause followed by a host reboot) and resumed from checkpoints; the sampler is a pure function of seed and epoch, so sample order is preserved, but dropout randomness after resumption is not. (2) The Level~0 results were produced from a working tree with uncommitted changes. (3) We make many pairwise comparisons without multiplicity correction. (4) Real-time factors logged during evaluation were measured while training jobs shared the GPU and are not comparable; only the idle benchmark above is. (5) The affinity hyperparameters (cap of 8 tokens, cosine on projector outputs) were not tuned for training, so its Level~1 result does not rule out similarity-based merging in general.
+
+\textbf{What the evidence supports.} With this setup, a positive claim, ``learned CIF with a duration embedding beats uniform pooling at $R=0.5$ under equal one-epoch adaptation'', is well supported on test-other and moderately on test-clean, but not yet its cause. A negative claim, ``silence-first, info-IF, random-adjacent and similarity merging as implemented here do not beat uniform pooling once trained'', is supported for these compressors at $R=0.5$; the general claim that content-aware heuristics cannot beat uniform pooling is not.
+
+\section{Remaining Work}
+\label{sec:next}
+Before the final report we will: (1) finish the $R=0.75$ arms (running) and the multi-domain evaluation (running); (2) close the confounds that limit the CIF result, namely training variance, the schedule mismatch, and the separate contributions of learned boundaries and the duration embedding; (3) time every compressor on an idle GPU; and (4) carry out the error analysis by duration, speaking rate and energy planned in the proposal. Further extensions are tracked in the project backlog and will be prioritized against the remaining compute.
+
+\section*{Acknowledgement}
+\textbf{Mentors.} [To be completed by the team.]
+
+\textbf{Contributions so far.} \textbf{Nguyen Lam Tung} built the experiment contract (fixed manifests, calibration split, compressor interface, evaluation and bootstrap script) and trained the 12.5\,Hz no-merge baseline. \textbf{Le Tang Phu Quy} implemented and tested the uniform, random-adjacent, silence-first and info-IF compressors and the Mel predictor, ran the label-free calibration, the Level~0 sweep, the Schedule~A and B Level~1 arms other than CIF, and the efficiency benchmark, and drafted this report. \textbf{Ly Nhat Huy} implemented the learned CIF compressor with the duration embedding, designed and ran Schedule~B for it, and runs the multi-domain evaluation. All members discussed the hypotheses and the interpretation. [Each member to confirm this paragraph.]
+
+\textbf{Changes since the final proposal.} (1) \emph{Baseline}: all results now use a new 4-epoch 12.5\,Hz baseline trained from the base LLM under a fixed experiment contract; the Stage~C checkpoint and its development-set sweep in the proposal are no longer used, and the proposal's preliminary numbers are not comparable with these. (2) \emph{Exact budget}: every compressor keeps exactly $\lfloor RN_i\rfloor$ tokens, replacing the proposal's threshold-based affinity merging and the separate ``uniform-matched'' control, which are now the same thing. (3) \emph{New arms}: info-IF and random-adjacent were added; affinity was trained only under Schedule~B. (4) \emph{Schedules}: the proposal planned continuation from the baseline for all arms; we first trained arms for 4 epochs from the base LLM (Schedule~A) and later added the 1-epoch continuation (Schedule~B) to match the CIF arm. (5) \emph{Data}: the training manifest was rebuilt (3{,}169.4\,h, 1.74\,M utterances, previously 3{,}179.4\,h, 1.78\,M). (6) \emph{Evaluation}: official results are LibriSpeech-only so far; the multi-domain evaluation is in progress. (7) \emph{Not yet done}: the native 6.25\,Hz stride-16 model, intermediate-layer merging, the emotion probe, three seeds per finalist, and the Whisper reference. Sections were renamed (``Threats to Validity'', ``Remaining Work'') within the unchanged template.
+
+\textbf{AI use.} Claude Code assisted with implementation, experiment orchestration, statistical comparison scripts and drafting of this report; Codex, Antigravity and DeepSeek assisted earlier, as disclosed in the proposal. All numbers come from logged evaluation records, and the authors are responsible for the claims.
+
+\bibliography{references}
+\bibliographystyle{icml2026}
+\end{document}

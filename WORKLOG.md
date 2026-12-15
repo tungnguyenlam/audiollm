@@ -157,3 +157,14 @@ Earlier months: `docs/worklog_archive/YYYY-MM.md`.
 - L2_level2_cif_dur_r050_warm1ep_seed0: 8.65 / 24.79 (in-trainer 8.67 / 24.78). vs uniform warm1ep -0.52 [-0.78,-0.24] / -1.58 [-1.94,-1.22]; vs silence_first warm1ep -0.83 / -1.73; vs silence_first 4ep -0.53 / -1.23; vs no_merge warm1ep +0.90 / +2.52. All sig95.
 - Only arm that beats fixed-rate uniform. Open confound: learned boundaries vs duration embedding (no CIF-without-dur warm1ep run exists).
 - Experiment deadline moved to 00:00 15/12: after uniform r050 4ep (~19:45) no further warm1ep run (~5.6 h) fits.
+
+## 2026-12-15 - Overnight results (uniform 4ep, affinity warm1ep); milestone report and backlog
+- L1 uniform r050 4ep: 8.77 / 25.50. silence_first is worse by +0.41 [0.11, 0.74] on clean (sig) and +0.52 [-0.08, 1.18] on other (n.s.). info-IF is +1.29 / +1.08 (sig) and random_adjacent +5.07 / +9.03.
+- L1 affinity_cos r050 warm1ep: 11.99 / 30.21, i.e. +2.82 / +3.85 vs uniform warm1ep (sig). Affinity is the best Level 0 arm but the worst trained arm.
+- Cross-schedule paired bootstrap (`results/analysis/milestone_cross_schedule_bootstrap.json`):
+  - CIF+dur (warm1ep) vs uniform (4ep): -0.12 [-0.49, 0.23] (n.s.) / -0.71 [-1.36, -0.05].
+  - uniform 4ep vs warm1ep: -0.40 / -0.87 (sig), so extra training under the compressor helps compressed arms. The schedule is a confound for the CIF claim.
+- H1 (Level 0) holds, H2 holds, H3 fails for every hand-designed compressor. CIF+dur is the only arm below uniform, but it is single-seed and component-confounded.
+- Milestone report: `report/milestone/` (6 pages plus references, ICML template unchanged). It includes the threats to validity and the changes since the proposal. The PDF and zip are in `/home/shared/audiollm/report/Milestone_*`. Still open: the mentor line, and each member confirming their contributions.
+- Extension options moved to `docs/BACKLOG.md`. The report names next steps only in general terms.
+- Running: uniform r075 warm1ep (step 8.1k/54k at 10:40, about 1.16 s/step and ETA ~14 h, because Huy's multi-domain eval shares the GPU).
