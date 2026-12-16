@@ -168,3 +168,6 @@ Earlier months: `docs/worklog_archive/YYYY-MM.md`.
 - Milestone report: `report/milestone/` (6 pages plus references, ICML template unchanged). It includes the threats to validity and the changes since the proposal. The PDF and zip are in `/home/shared/audiollm/report/Milestone_*`. Still open: the mentor line, and each member confirming their contributions.
 - Extension options moved to `docs/BACKLOG.md`. The report names next steps only in general terms.
 - Running: uniform r075 warm1ep (step 8.1k/54k at 10:40, about 1.16 s/step and ETA ~14 h, because Huy's multi-domain eval shares the GPU).
+## 2026-12-16 - affinity_cos r075 warm1ep resumed after reboots
+- Host rebooted at 07:50 and again at 12:03 16/12. The trainer died at step ~21.25k; the last checkpoint is 20k. Resumed 12:38 from 20k with --num_workers 4 (scripts/resume_compression_level1.sh, no further configs queued) and restarted the evaluator (quy_l1eval).
+- Has the GPU to itself: 0.37 s/step, ETA ~16:10 16/12.
